@@ -1,0 +1,1 @@
+Game Panel dihapus. Sistem bahasa (Indonesia/English/Espanol), whitelist semua aplikasi berikon, dan Task Manager realtime termasuk.

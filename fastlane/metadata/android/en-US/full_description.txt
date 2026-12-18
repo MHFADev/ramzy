@@ -1,0 +1,35 @@
+Ramzy is a lightweight RAM manager, task manager and Focus Mode built for
+phones with limited RAM. No ads, no trackers, everything stays on-device,
+and the APK is under 1 MB.
+
+Features:
+* Dashboard with real-time RAM usage, an animated RAM ring and sparkline,
+  top background hogs, and one-tap Boost.
+* Task Manager listing running apps sorted by RAM (auto-refresh every
+  3 seconds), with search, filters, End Task, End All Non-System, whitelist
+  and app freezing.
+* Focus Mode: pick your focus apps/games; while one of them is in the
+  foreground, other background apps are cleaned periodically. The foreground
+  focus app, system apps, keyboard, launcher, default SMS/dialer, Shizuku
+  and whitelisted apps are never touched. Boost profiles, kill-on-exit,
+  bandwidth saver, a floating RAM + ping capsule and a Quick Settings tile.
+* Security: suspicious-app heuristics and a privacy permission auditor
+  (camera, microphone, location, overlay, accessibility).
+* Network tools: local/public IP, ping, DNS lookup, speed test, LAN and
+  port scanner, Wireless Debugging guidance for Shizuku.
+* Charging & heat info with a charge heat guard and a critical-RAM guard.
+* Debloat: remove pre-installed apps of any brand without root via Shizuku
+  (restorable); permanent removal from the system partition is root-only
+  and backs up the APK first.
+* Settings: Indonesian/English/Spanish UI (follows device region), an
+  all-installed-apps whitelist, 6 color themes, light/dark/system mode,
+  3 UI sizes, and DPI/screen-ratio templates.
+
+Privileged access is picked automatically, strongest first: root (su),
+Shizuku/Shizuku+/Shizuku-Next (no root, recommended), or a limited mode
+that can only kill ordinary background processes. Shizuku cannot auto-start
+after a reboot without root, so it needs to be started again after rebooting.
+
+Ramzy checks for updates by reading a single static JSON file from its
+GitHub repository and can open the release page; all features are free,
+with an optional donation link for the creator.

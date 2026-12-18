@@ -1,0 +1,16 @@
+# Hasil build
+build/
+dist/
+.deps/
+
+# Signing — jangan pernah commit
+*.keystore
+*.jks
+keystore.properties
+signing.properties
+local.properties
+
+# Editor / OS
+.idea/
+*.iml
+.DS_Store

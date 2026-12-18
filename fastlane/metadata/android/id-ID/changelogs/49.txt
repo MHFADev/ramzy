@@ -1,0 +1,1 @@
+Rilis bersih-bersih: kode mati DNS/file manager dan izin penyimpanan tak terpakai dihapus. Persiapan rilis GPL-3.0 di F-Droid.

@@ -1,0 +1,38 @@
+Ramzy adalah manajer RAM, task manager, dan Mode Fokus ringan yang dibuat
+untuk HP dengan RAM terbatas. Tanpa iklan, tanpa tracker, semua data tetap
+di perangkat, dan ukuran APK di bawah 1 MB.
+
+Fitur:
+* Dashboard dengan pemakaian RAM real-time, ring dan sparkline RAM,
+  aplikasi latar belakang terboros, dan Boost satu ketuk.
+* Task Manager berisi aplikasi berjalan urut RAM (refresh otomatis tiap
+  3 detik), dengan pencarian, filter, End Task, End All Non-Sistem,
+  whitelist, dan pembekuan aplikasi.
+* Mode Fokus: pilih aplikasi/game fokus; selama salah satunya di depan,
+  aplikasi latar belakang lain dibersihkan berkala. Aplikasi fokus yang
+  sedang di depan, aplikasi sistem, keyboard, launcher, SMS/telepon
+  bawaan, Shizuku, dan aplikasi whitelist tidak pernah disentuh. Profil
+  boost, kill-on-exit, penghemat bandwidth, kapsul melayang RAM + ping,
+  dan tile Quick Settings.
+* Keamanan: heuristik aplikasi mencurigakan dan auditor izin privasi
+  (kamera, mikrofon, lokasi, overlay, aksesibilitas).
+* Alat jaringan: IP lokal/publik, ping, DNS lookup, speedtest, pemindai
+  LAN dan port, panduan Wireless Debugging untuk Shizuku.
+* Info cas & panas dengan penjaga panas saat mengecas dan penjaga RAM
+  kritis.
+* Hapus Bawaan HP: hapus aplikasi bawaan semua merek tanpa root via
+  Shizuku (bisa dipulihkan); hapus permanen dari partisi sistem khusus
+  root dan membackup APK dulu.
+* Pengaturan: UI Bahasa Indonesia/English/Espanol (mengikuti region
+  perangkat), whitelist semua aplikasi terpasang, 6 tema warna, mode
+  terang/gelap/sistem, 3 ukuran UI, dan template DPI/rasio layar.
+
+Akses istimewa dipilih otomatis dari yang terkuat: root (su),
+Shizuku/Shizuku+/Shizuku-Next (tanpa root, direkomendasikan), atau mode
+terbatas yang hanya bisa membunuh proses latar belakang biasa. Shizuku
+tidak bisa auto-start setelah restart tanpa root, jadi perlu dinyalakan
+lagi setelah reboot.
+
+Ramzy mengecek update dengan membaca satu file JSON statis dari repo
+GitHub-nya dan bisa membuka halaman rilis; semua fitur gratis, dengan
+tautan donasi sukarela untuk kreator.

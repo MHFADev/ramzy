@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Ramzy" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFFEF8</item>
+        <item name="android:statusBarColor">#FFFEF8</item>
+        <item name="android:navigationBarColor">#FFFFFF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:fontFamily">@font/plus_jakarta_sans</item>
+        <item name="android:colorAccent">#FFC400</item>
+    </style>
+</resources>

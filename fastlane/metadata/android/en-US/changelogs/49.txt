@@ -1,0 +1,1 @@
+Cleanup release: removed dead DNS/file-manager code and unused storage permissions. Preparing GPL-3.0 F-Droid release.
