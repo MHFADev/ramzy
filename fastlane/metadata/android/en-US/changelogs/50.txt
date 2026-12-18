@@ -1,0 +1,1 @@
+Listing screenshots from a real phone, GPL-3.0 open-source release, dead-code and permission cleanup for F-Droid submission.

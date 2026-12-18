@@ -2991,9 +2991,9 @@ public class MainActivity extends Activity {
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
     private static final String CHANGELOG_NOW =
-            "- Bersih-bersih sisa fitur lama (DNS/Berkas/Game Panel)\n"
-            + "- Izin berkas yang tidak dipakai dihapus\n"
-            + "- Persiapan rilis open source GPL-3.0 di F-Droid";
+            "- Screenshot listing F-Droid dari HP asli\n"
+            + "- Source open source GPL-3.0, bersih-bersih izin & kode mati\n"
+            + "- Persiapan submit F-Droid";
 
     private volatile boolean updateDownloading = false;
     private volatile boolean updateCancelRequested = false;
