@@ -1,0 +1,1 @@
+Fitur Bubble Apps dihapus total sesuai masukan pengguna. Aplikasi lebih ringan dan fokus ke RAM Manager & Focus Mode. Overlay Focus tetap ada.

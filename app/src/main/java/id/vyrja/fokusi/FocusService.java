@@ -50,8 +50,6 @@ public class FocusService extends Service {
         boolean wasFocused = prev != null && !prev.isEmpty();
         boolean nowFocused = !ACTIVE_FOCUS_PKG.isEmpty();
         if (wasFocused != nowFocused) {
-            BubbleWebService.onFocusStateChanged(nowFocused);
-            ChatNotificationListener.notifyGameFocusChanged(nowFocused);
         }
     }
     public static final String ACTION_START = "id.vyrja.fokusi.START_FOCUS";

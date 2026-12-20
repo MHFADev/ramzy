@@ -1,0 +1,1 @@
+Bubble Apps removed entirely based on user feedback. The app is lighter and back to focusing on RAM Manager & Focus Mode. Focus overlay stays.
