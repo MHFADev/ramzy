@@ -24,6 +24,8 @@
     <queries>
         <package android:name="moe.shizuku.privileged.api" />
         <package android:name="af.shizuku.plus.api" />
+        <package android:name="com.whatsapp" />
+        <package android:name="com.whatsapp.w4b" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
@@ -88,6 +90,25 @@
             android:label="Ramzy Boost" android:icon="@mipmap/ic_launcher"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+        </service>
+    
+        <service
+            android:name=".BubbleWebService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Menampilkan jendela web mengambang ringan yang dibuka pengguna." />
+        </service>
+
+        <service
+            android:name=".ChatNotificationListener"
+            android:exported="true"
+            android:label="Smart Chat Bubble (WhatsApp)"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
         </service>
     </application>
 </manifest>

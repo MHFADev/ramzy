@@ -7,7 +7,7 @@
 # Env yang dihormati:
 #   ANDROID_HOME / ANDROID_SDK_ROOT   lokasi Android SDK
 #   JAVA_HOME                         lokasi JDK (opsional)
-#   VERSION_CODE / VERSION_NAME       default 50 / 4.15.5
+#   VERSION_CODE / VERSION_NAME       default 54 / 4.16.2
 #   KEYSTORE_PATH / KEYSTORE_PASS / KEY_ALIAS / KEY_PASS
 #                                     bila KEYSTORE_PATH diisi, APK ditandatangani;
 #                                     bila tidak, hasil APK unsigned
@@ -16,8 +16,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-VERSION_CODE="${VERSION_CODE:-50}"
-VERSION_NAME="${VERSION_NAME:-4.15.5}"
+VERSION_CODE="${VERSION_CODE:-54}"
+VERSION_NAME="${VERSION_NAME:-4.16.2}"
 SHIZUKU_VERSION="13.1.5"
 OUT="build"
 

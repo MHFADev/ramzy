@@ -40,6 +40,20 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public class FocusService extends Service {
     public static volatile boolean RUNNING = false;
+    public static volatile String ACTIVE_FOCUS_PKG = "";
+    public static boolean isGameFocused() {
+        return RUNNING && ACTIVE_FOCUS_PKG != null && !ACTIVE_FOCUS_PKG.isEmpty();
+    }
+    private static void setActiveFocusState(String pkg) {
+        String prev = ACTIVE_FOCUS_PKG;
+        ACTIVE_FOCUS_PKG = pkg == null ? "" : pkg;
+        boolean wasFocused = prev != null && !prev.isEmpty();
+        boolean nowFocused = !ACTIVE_FOCUS_PKG.isEmpty();
+        if (wasFocused != nowFocused) {
+            BubbleWebService.onFocusStateChanged(nowFocused);
+            ChatNotificationListener.notifyGameFocusChanged(nowFocused);
+        }
+    }
     public static final String ACTION_START = "id.vyrja.fokusi.START_FOCUS";
     public static final String ACTION_STOP = "id.vyrja.fokusi.STOP_FOCUS";
     public static final String ACTION_BOOST_NOW = "id.vyrja.fokusi.BOOST_NOW";
@@ -204,9 +218,11 @@ public class FocusService extends Service {
 
     @Override public void onDestroy() {
         RUNNING = false;
+        setActiveFocusState("");
         if (prefs != null) {
             prefs.setFocusServiceOn(false);
             prefs.setActiveFocus("");
+                setActiveFocusState("");
         }
         handler.removeCallbacksAndMessages(null);
         removeOverlay();
@@ -228,6 +244,7 @@ public class FocusService extends Service {
         if (prefs != null) {
             prefs.setFocusServiceOn(false);
             prefs.setActiveFocus("");
+                setActiveFocusState("");
         }
         handler.removeCallbacksAndMessages(null);
         removeOverlay();
@@ -319,6 +336,7 @@ public class FocusService extends Service {
             boolean justEntered = !fg.equals(currentFocus);
             currentFocus = fg;
             prefs.setActiveFocus(fg);
+            setActiveFocusState(fg);
             if (justEntered) {
                 notifyUser(tr("Fokus: ", "Focus: ", "Enfoque: ")
                         + Apps.labelOf(this, fg)
@@ -341,6 +359,7 @@ public class FocusService extends Service {
                 currentFocus = null;
                 exitedAt = 0;
                 prefs.setActiveFocus("");
+                setActiveFocusState("");
                 notifyUser(tr(
                         "Focus Mode siaga — menunggu aplikasi fokus dibuka",
                         "Focus Mode standby — waiting for a focus app",

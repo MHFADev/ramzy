@@ -1,0 +1,1 @@
+Fitur Bubble baru: jendela web melayang (TikTok, YouTube, WhatsApp, Telegram, Instagram, X, Facebook) dan Smart Chat WhatsApp. Semua menyatu dalam satu orb rapi: ketuk untuk membuka dock, notifikasi WA muncul dari orb, ketuk chat untuk membalas lewat popup melayang tanpa membuka WhatsApp. Orb bisa diseret dan menempel di tepi layar. Bahasa ID/EN/ES penuh.

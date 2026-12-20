@@ -1,0 +1,1 @@
+New Bubble feature: floating web windows (TikTok, YouTube, WhatsApp, Telegram, Instagram, X, Facebook) and Smart Chat for WhatsApp. Everything unifies into one neat orb: tap to expand the dock, WhatsApp notifications emerge from the orb, tap a chat to reply in a floating popup without opening WhatsApp. Draggable orb with edge snap. Full ID/EN/ES languages.
