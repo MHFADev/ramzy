@@ -1,0 +1,3 @@
+- Bahasa full: semua teks diterjemahkan Indonesia, English, dan Español
+- Perbaikan audit publik: updater lebih aman (HTTPS GitHub saja, cek tanda tangan), hapus permanen dan debloat diperketat
+- Kode mati Berkas/Jaringan/Kernel Telemetry dan izin tak terpakai dibuang

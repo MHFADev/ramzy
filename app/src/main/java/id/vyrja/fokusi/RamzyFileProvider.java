@@ -28,8 +28,16 @@ public class RamzyFileProvider extends ContentProvider {
     }
 
     private File fileFromUri(Uri uri) {
-        String p = uri.getPath();
-        return p == null ? null : new File(p);
+        // Kunci keras: hanya berkas di filesDir/updates (APK update),
+        // canonical path menolak traversal ".." keluar folder itu.
+        try {
+            String p = uri.getPath();
+            if (p == null || getContext() == null) return null;
+            File base = new File(getContext().getFilesDir(), "updates").getCanonicalFile();
+            File f = new File(p).getCanonicalFile();
+            if (!f.getPath().startsWith(base.getPath() + File.separator)) return null;
+            return f;
+        } catch (Exception e) { return null; }
     }
 
     @Override public boolean onCreate() { return true; }
@@ -64,9 +72,7 @@ public class RamzyFileProvider extends ContentProvider {
     public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
         File f = fileFromUri(uri);
         if (f == null || !f.exists()) throw new FileNotFoundException("Berkas tidak ditemukan");
-        int m = mode != null && mode.contains("w")
-                ? ParcelFileDescriptor.MODE_READ_WRITE
-                : ParcelFileDescriptor.MODE_READ_ONLY;
+        int m = ParcelFileDescriptor.MODE_READ_ONLY; // read-only selalu
         return ParcelFileDescriptor.open(f, m);
     }
 

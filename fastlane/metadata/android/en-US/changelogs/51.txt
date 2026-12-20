@@ -1,0 +1,3 @@
+- Full language support: every text now translated in Indonesian, English, and Spanish
+- Public audit fixes: safer updater (GitHub HTTPS only, signature check), stricter permanent delete and debloat
+- Removed dead Files/Network/Kernel Telemetry code and unused permissions

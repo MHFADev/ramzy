@@ -130,6 +130,8 @@ public class FocusService extends Service {
             return START_NOT_STICKY;
         }
         if (ACTION_REFRESH_UI.equals(action)) {
+            // startForegroundService mewajibkan startForeground segera (Android 12+)
+            try { startForeground(NOTIF_ID, buildNotification(tr("Focus Mode aktif","Focus Mode active","Modo enfoque activo"))); } catch (Throwable ignored) { }
             removeOverlay();
             updateOverlay();
             return START_STICKY;

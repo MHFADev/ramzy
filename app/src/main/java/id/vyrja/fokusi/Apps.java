@@ -298,6 +298,11 @@ public final class Apps {
         TRUSTED_STORES.add("com.oppo.market");
         TRUSTED_STORES.add("com.bbk.appstore");
         TRUSTED_STORES.add("com.amazon.venezia");
+        TRUSTED_STORES.add("org.fdroid.fdroid");               // F-Droid
+        TRUSTED_STORES.add("com.aurora.store");                // Aurora Store
+        TRUSTED_STORES.add("dev.imranr.obtainium");            // Obtainium
+        TRUSTED_STORES.add("com.looker.droidify");             // Droid-ify
+        TRUSTED_STORES.add("org.gdroid.gdroid");
     }
 
     /** Skor risiko aplikasi non-sistem. Berat: thread latar. */

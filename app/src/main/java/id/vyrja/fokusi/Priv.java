@@ -371,6 +371,7 @@ public final class Priv {
     /** Bekukan aplikasi (pm disable-user): tidak bisa jalan sampai dicairkan. */
     public static boolean freeze(Context ctx, String pkg, boolean freeze) {
         if (!fullControl(ctx) || pkg == null || !SAFE_PKG.matcher(pkg).matches()) return false;
+        if (freeze && isProtectedPkg(ctx, pkg)) return false;
         String cmd = freeze
                 ? "am force-stop " + pkg + "; pm disable-user --user 0 " + pkg + "; echo RAMZY_OK"
                 : "pm enable " + pkg + "; echo RAMZY_OK";
@@ -381,16 +382,16 @@ public final class Priv {
     /** Pangkas cache semua aplikasi (pm trim-caches). */
     public static boolean trimCaches(Context ctx) {
         if (!fullControl(ctx)) return false;
-        String out = shell(ctx, "pm trim-caches 999999999999; echo RAMZY_OK", 30);
+        String out = shell(ctx, "pm trim-caches 4294967296; echo RAMZY_OK", 30);
         return out != null && out.contains("RAMZY_OK");
     }
 
     /** Turunkan standby bucket (profil Ekstrem): batasi wakeup background. */
     public static void restrictStandby(Context ctx, List<String> pkgs) {
-        if (!fullControl(ctx) || pkgs.isEmpty()) return;
+        if (!fullControl(ctx) || pkgs == null || pkgs.isEmpty()) return;
         StringBuilder cmd = new StringBuilder();
         for (String pkg : pkgs) {
-            if (SAFE_PKG.matcher(pkg).matches()) {
+            if (pkg != null && SAFE_PKG.matcher(pkg).matches() && !isProtectedPkg(ctx, pkg)) {
                 cmd.append("cmd activity set-standby-bucket ").append(pkg).append(" restricted; ");
             }
         }
@@ -415,7 +416,7 @@ public final class Priv {
             try { Thread.sleep(700); } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
-            String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | grep " + pkg, 10);
+            String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | awk '$2==\"" + pkg + "\" || $2 ~ /^" + pkg.replace(".", "\\.") + ":/ {print $1}'", 10);
             if (pids == null || pids.trim().isEmpty()) return true;
             // Masih hidup: bunuh PID + force-stop lagi + batasi standby.
             StringBuilder cmd = new StringBuilder();
@@ -426,13 +427,14 @@ public final class Priv {
             cmd.append("cmd activity set-standby-bucket ").append(pkg).append(" restricted");
             shell(ctx, cmd.toString(), 15);
         }
-        String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | grep " + pkg, 10);
+        String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | awk '$2==\"" + pkg + "\" || $2 ~ /^" + pkg.replace(".", "\\.") + ":/ {print $1}'", 10);
         return pids == null || pids.trim().isEmpty();
     }
 
     /** Batasi aplikasi agar tidak menyala ulang di background. */
     public static void restrictBackground(Context ctx, String pkg) {
-        if (!fullControl(ctx) || pkg == null || !SAFE_PKG.matcher(pkg).matches()) return;
+        if (!fullControl(ctx) || pkg == null || !SAFE_PKG.matcher(pkg).matches()
+                || isProtectedPkg(ctx, pkg)) return;
         shell(ctx, "cmd activity set-standby-bucket " + pkg + " restricted; "
                 + "cmd appops set " + pkg + " RUN_IN_BACKGROUND ignore; "
                 + "cmd appops set " + pkg + " RUN_ANY_IN_BACKGROUND ignore", 20);
@@ -452,14 +454,14 @@ public final class Priv {
         if (!fullControl(ctx) || pkg == null || !SAFE_PKG.matcher(pkg).matches()
                 || isProtectedPkg(ctx, pkg)) return false;
         String out = shell(ctx, "pm uninstall --user 0 " + pkg + "; echo RAMZY_DONE", 30);
-        return out != null && (out.contains("Success") || out.contains("RAMZY_DONE"));
+        return out != null && out.contains("Success");
     }
 
     public static boolean restoreForUser(Context ctx, String pkg) {
         if (!fullControl(ctx) || pkg == null || !SAFE_PKG.matcher(pkg).matches()) return false;
         String out = shell(ctx, "cmd package install-existing --user 0 " + pkg
                 + "; pm enable " + pkg + "; echo RAMZY_DONE", 30);
-        return out != null && out.contains("RAMZY_DONE");
+        return out != null && (out.contains("Success") || out.contains("installed for user"));
     }
 
     /** Hapus PERMANEN aplikasi sistem (root saja): backup APK ke
@@ -469,14 +471,23 @@ public final class Priv {
         if (!Boolean.TRUE.equals(rootCached) || pkg == null
                 || !SAFE_PKG.matcher(pkg).matches() || isProtectedPkg(ctx, pkg)
                 || sourceDir == null || !sourceDir.startsWith("/")) return false;
+        // Kunci keras: hanya APK di subfolder partisi sistem, path bersih
+        // tanpa spasi/metachar, kedalaman cukup agar rm -rf tidak menyapu
+        // folder induk bersama (mis. /system/app).
+        if (!sourceDir.matches("^/(system|product|vendor|system_ext|odm)/[A-Za-z0-9._/-]+\\.apk$")) return false;
         String dir = sourceDir.substring(0, sourceDir.lastIndexOf('/'));
-        String cmd = "mkdir -p /sdcard/RamzyBackup; cp " + sourceDir
-                + " /sdcard/RamzyBackup/" + pkg + ".apk; "
-                + "mount -o remount,rw /; mount -o remount,rw /system; "
-                + "mount -o remount,rw /product; mount -o remount,rw /vendor; "
+        String[] parts = dir.split("/");
+        if (parts.length < 4) return false; // minimal /system/app/<Folder>
+        String backup = "/sdcard/RamzyBackup/" + pkg + ".apk";
+        String cmd = "mkdir -p /sdcard/RamzyBackup && cp '" + sourceDir + "' '" + backup
+                + "' && test -s '" + backup + "' || exit 1; "
+                + "mount -o remount,rw / 2>/dev/null; mount -o remount,rw /system 2>/dev/null; "
+                + "mount -o remount,rw /product 2>/dev/null; mount -o remount,rw /vendor 2>/dev/null; "
                 + "am force-stop --user 0 " + pkg + "; "
-                + "rm -rf " + dir + "; pm uninstall --user 0 " + pkg
-                + "; echo RAMZY_PERM_DONE";
+                + "rm -rf '" + dir + "'; pm uninstall --user 0 " + pkg + "; "
+                + "mount -o remount,ro /system 2>/dev/null; mount -o remount,ro /product 2>/dev/null; "
+                + "mount -o remount,ro /vendor 2>/dev/null; mount -o remount,ro / 2>/dev/null; "
+                + "test ! -e '" + sourceDir + "' && echo RAMZY_PERM_DONE";
         String out = shell(ctx, cmd, 60);
         return out != null && out.contains("RAMZY_PERM_DONE");
     }
@@ -485,142 +496,5 @@ public final class Priv {
 
     public static String androidVersion() {
         return "Android " + Build.VERSION.RELEASE + " (API " + Build.VERSION.SDK_INT + ")";
-    }
-
-    // ---------- USB & Wireless Debugging + Mode Tanpa Wi-Fi ----------
-
-    public static boolean isUsbAdbEnabled(Context ctx) {
-        try {
-            return android.provider.Settings.Global.getInt(
-                    ctx.getContentResolver(), android.provider.Settings.Global.ADB_ENABLED, 0) == 1;
-        } catch (Throwable t) { return false; }
-    }
-
-    public static boolean isWirelessAdbEnabled(Context ctx) {
-        try {
-            return android.provider.Settings.Global.getInt(
-                    ctx.getContentResolver(), "adb_wifi_enabled", 0) == 1;
-        } catch (Throwable t) { return false; }
-    }
-
-    public static String adbStartCommand(Context ctx) {
-        String pkg = shizukuPackage(ctx);
-        if (pkg == null) pkg = PKG_SHIZUKU;
-        return "adb shell sh /sdcard/Android/data/" + pkg + "/start.sh";
-    }
-
-    public static boolean enablePersistentWirelessAdb(Context ctx) {
-        if (!fullControl(ctx)) return false;
-        String out = shell(ctx,
-                "setprop persist.adb.tcp.port 5555; "
-                        + "settings put global adb_wifi_enabled 1; "
-                        + "echo RAMZY_OK", 15);
-        return out != null && out.contains("RAMZY_OK");
-    }
-
-    // ---------- System Tweaks Selevel Root (Shell UID 2000 / su) ----------
-
-    public static float getAnimScale(Context ctx) {
-        try {
-            return android.provider.Settings.Global.getFloat(
-                    ctx.getContentResolver(),
-                    android.provider.Settings.Global.WINDOW_ANIMATION_SCALE, 1f);
-        } catch (Throwable t) { return 1f; }
-    }
-
-    public static boolean setAnimScale(Context ctx, float scale) {
-        if (!fullControl(ctx)) return false;
-        String s = String.valueOf(scale);
-        String out = shell(ctx,
-                "settings put global window_animation_scale " + s + "; "
-                        + "settings put global transition_animation_scale " + s + "; "
-                        + "settings put global animator_duration_scale " + s + "; "
-                        + "echo RAMZY_OK", 15);
-        return out != null && out.contains("RAMZY_OK");
-    }
-
-    public static boolean setFixedPerformanceMode(Context ctx, boolean on) {
-        if (!fullControl(ctx) || Build.VERSION.SDK_INT < 30) return false;
-        String out = shell(ctx,
-                "cmd power set-fixed-performance-mode-enabled " + (on ? "true" : "false")
-                        + "; echo RAMZY_OK", 15);
-        return out != null && out.contains("RAMZY_OK");
-    }
-
-    public static boolean setCachedAppsFreezer(Context ctx, boolean on) {
-        if (!fullControl(ctx)) return false;
-        String out = shell(ctx,
-                "settings put global cached_apps_freezer " + (on ? "enabled" : "disabled")
-                        + "; echo RAMZY_OK", 15);
-        return out != null && out.contains("RAMZY_OK");
-    }
-
-    public static boolean forceDeepDoze(Context ctx) {
-        if (!fullControl(ctx)) return false;
-        String out = shell(ctx, "dumpsys deviceidle force-idle; echo RAMZY_OK", 15);
-        return out != null && out.contains("RAMZY_OK");
-    }
-
-    public static int compileSpeedProfileBatch(Context ctx, List<String> pkgs) {
-        if (!fullControl(ctx) || pkgs == null || pkgs.isEmpty()) return 0;
-        StringBuilder cmd = new StringBuilder();
-        int count = 0;
-        for (String p : pkgs) {
-            if (p != null && SAFE_PKG.matcher(p).matches()) {
-                cmd.append("cmd package compile -m speed-profile -f ").append(p).append("; ");
-                count++;
-            }
-            if (count >= 12) break;
-        }
-        if (count == 0) return 0;
-        cmd.append("echo RAMZY_OK");
-        String out = shell(ctx, cmd.toString(), 45);
-        return (out != null && out.contains("RAMZY_OK")) ? count : 0;
-    }
-
-    public static final class KernelTelemetry {
-        public float batteryTempC = -1f;
-        public int voltageMv = -1;
-        public String thermalStatus = "—";
-        public long zramOrigBytes = -1;
-        public long zramCompBytes = -1;
-    }
-
-    public static KernelTelemetry readKernelTelemetry(Context ctx) {
-        KernelTelemetry kt = new KernelTelemetry();
-        if (!fullControl(ctx)) return kt;
-        String out = shell(ctx,
-                "dumpsys battery | grep -E 'temperature|voltage'; "
-                        + "echo '---TH---'; dumpsys thermalservice | grep -iE 'Thermal Status|CurrentStatus' | head -n 3; "
-                        + "echo '---ZR---'; cat /sys/block/zram0/mm_stat 2>/dev/null", 12);
-        if (out == null) return kt;
-        String sec = "BAT";
-        for (String line : out.split("\n")) {
-            String t = line.trim();
-            if ("---TH---".equals(t)) { sec = "TH"; continue; }
-            if ("---ZR---".equals(t)) { sec = "ZR"; continue; }
-            if ("BAT".equals(sec)) {
-                if (t.startsWith("temperature:")) {
-                    try { kt.batteryTempC = Integer.parseInt(t.replaceAll("[^0-9-]", "")) / 10f; }
-                    catch (Exception ignored) {}
-                } else if (t.startsWith("voltage:")) {
-                    try { kt.voltageMv = Integer.parseInt(t.replaceAll("[^0-9]", "")); }
-                    catch (Exception ignored) {}
-                }
-            } else if ("TH".equals(sec)) {
-                if (!t.isEmpty() && "—".equals(kt.thermalStatus)) {
-                    kt.thermalStatus = t.replaceFirst(".*:\\s*", "");
-                }
-            } else if ("ZR".equals(sec) && !t.isEmpty()) {
-                String[] parts = t.split("\\s+");
-                if (parts.length >= 2) {
-                    try {
-                        kt.zramOrigBytes = Long.parseLong(parts[0]);
-                        kt.zramCompBytes = Long.parseLong(parts[1]);
-                    } catch (Exception ignored) {}
-                }
-            }
-        }
-        return kt;
     }
 }

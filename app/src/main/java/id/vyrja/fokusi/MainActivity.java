@@ -419,6 +419,7 @@ public class MainActivity extends Activity {
         rootStack.addView(root, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         setContentView(rootStack);
+        translateTree(rootStack);
         buildNav();
     }
 
@@ -825,107 +826,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Hub Koneksi Lengkap: Wireless Debugging + Mode Tanpa Wi-Fi, USB Debugging, Shizuku, & Root. */
-    private void showPrivilegeHubDialog() {
-        ScrollView sv = new ScrollView(this);
-        LinearLayout box = Ui.col(this);
-        box.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 14));
-
-        boolean usb = Priv.isUsbAdbEnabled(this);
-        boolean wifiAdb = Priv.isWirelessAdbEnabled(this);
-        boolean binder = Priv.shizukuBinderAlive();
-        boolean root = Priv.hasRootNow();
-
-        LinearLayout statusRow = Ui.row(this);
-        statusRow.addView(Ui.badge(this, "USB: " + (usb ? "ON" : "OFF"),
-                usb ? Ui.TINT_MINT : Ui.TINT_GREY, usb ? Ui.GREEN : Ui.SUB));
-        View g1 = new View(this); g1.setLayoutParams(Ui.lp(Ui.dp(this, 6), 1)); statusRow.addView(g1);
-        statusRow.addView(Ui.badge(this, "Wireless: " + (wifiAdb ? "ON" : "OFF"),
-                wifiAdb ? Ui.TINT_MINT : Ui.TINT_GREY, wifiAdb ? Ui.GREEN : Ui.SUB));
-        View g2 = new View(this); g2.setLayoutParams(Ui.lp(Ui.dp(this, 6), 1)); statusRow.addView(g2);
-        statusRow.addView(Ui.badge(this, root ? "Root" : (binder ? "Binder OK" : "Belum"),
-                (root || binder) ? Ui.TINT_MINT : Ui.TINT_PEACH,
-                (root || binder) ? Ui.GREEN : Ui.AMBER));
-        box.addView(statusRow);
-
-        // Jalur 1: Wireless Debugging + Mode Tanpa Wi-Fi
-        box.addView(Ui.spacer(this, 12));
-        box.addView(Ui.textW(this, "1. Wireless Debugging & Mode Tanpa Wi-Fi", 14, Ui.INK, 700));
-        box.addView(Ui.text(this,
-                "• Bisa pakai Shizuku standar, Shizuku+, atau Shizuku-Next.\n"
-                        + "• Setup lewat Shizuku: nyalakan Wireless Debugging, buka Shizuku, tap Pairing/Start di Shizuku, lalu beri izin Ramzy.\n"
-                        + "• Tanpa Wi-Fi (Android 11+): aktifkan Hotspot Pribadi sebentar agar menu Wireless Debugging terbuka tanpa router.\n"
-                        + "• Setelah tersambung sekali, klik Persist Port 5555 agar tetap siap.",
-                12.5f, Ui.SUB, false));
-        Ui.margins(box.getChildAt(box.getChildCount() - 1), this, 0, 4, 0, 8);
-
-        TextView devBtn = Ui.pillButton(this, "Buka Developer Options (Wireless ADB)", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12.5f);
-        Ui.margins(devBtn, this, 0, 8, 0, 0);
-        devBtn.setOnClickListener(v -> {
-            try {
-                startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
-            } catch (Exception e) {
-                startActivity(new Intent(android.provider.Settings.ACTION_SETTINGS));
-            }
-        });
-        box.addView(devBtn);
-
-        TextView shizBtn = Ui.pillButton(this,
-                binder ? "Beri Izin Shizuku ke Ramzy" : "Buka Aplikasi Shizuku / Shizuku+",
-                Ui.TINT_CREAM, Ui.INDIGO_DEEP, 12.5f);
-        Ui.margins(shizBtn, this, 0, 8, 0, 0);
-        shizBtn.setOnClickListener(v -> launchOrRequestShizuku());
-        box.addView(shizBtn);
-
-        if (Priv.fullControl(this)) {
-            TextView persistBtn = Ui.pillButton(this, "Aktifkan Persist Wireless ADB (5555)", Ui.TINT_MINT, Ui.GREEN, 12.5f);
-            Ui.margins(persistBtn, this, 0, 8, 0, 0);
-            persistBtn.setOnClickListener(v -> bg.execute(() -> {
-                boolean ok = Priv.enablePersistentWirelessAdb(this);
-                ui.post(() -> toast(ok ? "Persist Wireless ADB port 5555 aktif!" : "Gagal mengaktifkan port 5555."));
-            }));
-            box.addView(persistBtn);
-        }
-
-        // Jalur 2: USB Debugging (PC / OTG)
-        box.addView(Ui.spacer(this, 14));
-        box.addView(Ui.textW(this, "2. USB Debugging (PC / OTG / HP-ke-HP)", 14, Ui.INK, 700));
-        String cmd = Priv.adbStartCommand(this) + " && adb tcpip 5555";
-        TextView cmdView = Ui.text(this, cmd, 11.5f, Ui.INDIGO_DEEP, true);
-        cmdView.setBackground(Ui.rounded(Ui.TINT_GREY, 12, this));
-        cmdView.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
-        Ui.margins(cmdView, this, 0, 6, 0, 8);
-        box.addView(cmdView);
-
-        TextView copyBtn = Ui.pillButton(this, "Salin Perintah USB ADB", Ui.TINT_SKY, Ui.INDIGO_DEEP, 12.5f);
-        copyBtn.setOnClickListener(v -> {
-            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
-            if (cm != null) cm.setPrimaryClip(android.content.ClipData.newPlainText("adb", cmd));
-            toast("Perintah USB ADB disalin!");
-        });
-        box.addView(copyBtn);
-
-        // Jalur 3: Root
-        box.addView(Ui.spacer(this, 14));
-        box.addView(Ui.textW(this, "3. Akses Root (su)", 14, Ui.INK, 700));
-        TextView rootBtn = Ui.pillButton(this, "Cek Ulang Akses Root Sekarang", Ui.TINT_GREY, Ui.INK, 12.5f);
-        Ui.margins(rootBtn, this, 0, 6, 0, 0);
-        rootBtn.setOnClickListener(v -> bg.execute(() -> {
-            boolean ok = Priv.hasRoot(true);
-            ui.post(() -> {
-                toast(ok ? "Root (su) terdeteksi & aktif!" : "Root tidak terdeteksi di perangkat ini.");
-                if (ok) showTab(tab);
-            });
-        }));
-        box.addView(rootBtn);
-
-        sv.addView(box);
-        new AlertDialog.Builder(this)
-                .setTitle("Koneksi Akses Penuh")
-                .setView(sv)
-                .setPositiveButton("Tutup", null)
-                .show();
-    }
 
     private void buildHeroRam(LinearLayout page) {
         LinearLayout hero = card(page, 26);
@@ -1346,120 +1246,6 @@ public class MainActivity extends Activity {
     }
 
     /** Kartu Telemetri Kernel Akurat & Tweaks Selevel Root (Shell UID 2000 / su). */
-    private void buildRootLikeTweaksCard(LinearLayout page) {
-        page.addView(sectionTitle("Kernel Telemetry & Root-Like Tweaks"));
-        LinearLayout c = card(page, 22);
-        Ram r = Ram.read(this);
-
-        LinearLayout top = Ui.row(this);
-        top.addView(iconTile(Ui.I_CPU, Ui.TINT_LAV, Ui.INDIGO_DEEP, 42));
-        LinearLayout tcol = Ui.col(this);
-        tcol.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 8), 0);
-        tcol.addView(Ui.textW(this, "Detail Memori Kernel", 14.5f, Ui.INK, 700));
-        tcol.addView(Ui.text(this,
-                "Cached: " + Ram.gb(r.cachedBytes)
-                        + " • Reclaim: " + Ram.gb(r.reclaimableBytes)
-                        + (r.zramTotalBytes > 0 ? "\nZRAM: " + Ram.gb(r.zramUsedBytes) + " / " + Ram.gb(r.zramTotalBytes) : ""),
-                12, Ui.SUB, false));
-        top.addView(tcol, Ui.lpWeight(1));
-        TextView hubBtn = Ui.pillButton(this, "Koneksi", Ui.TINT_SKY, Ui.INDIGO_DEEP, 11.5f);
-        hubBtn.setOnClickListener(v -> showPrivilegeHubDialog());
-        top.addView(hubBtn);
-        c.addView(top);
-
-        // Telemetri akurat via dumpsys (baterai mV, suhu 0.1C, throttling kernel)
-        TextView kernelLine = Ui.text(this,
-                Priv.fullControl(this) ? "Memuat telemetri kernel (dumpsys)..." : "Aktifkan Shizuku/USB/Wireless ADB untuk telemetri & tweak selevel Root.",
-                12, Ui.SUB, false);
-        Ui.margins(kernelLine, this, 0, 10, 0, 10);
-        c.addView(kernelLine);
-        if (Priv.fullControl(this)) {
-            bg.execute(() -> {
-                Priv.KernelTelemetry kt = Priv.readKernelTelemetry(this);
-                ui.post(() -> {
-                    StringBuilder sb = new StringBuilder();
-                    if (kt.batteryTempC > 0) sb.append(String.format(Locale.ROOT, "Suhu Baterai: %.1f°C", kt.batteryTempC));
-                    if (kt.voltageMv > 0) sb.append(" • ").append(kt.voltageMv).append(" mV");
-                    if (!"—".equals(kt.thermalStatus)) sb.append(" • Throttling: ").append(kt.thermalStatus);
-                    if (kt.zramOrigBytes > 0 && kt.zramCompBytes > 0) {
-                        sb.append(String.format(Locale.ROOT, "\nKompresi ZRAM: %s → %s",
-                                Ram.gb(kt.zramOrigBytes), Ram.gb(kt.zramCompBytes)));
-                    }
-                    if (sb.length() > 0) kernelLine.setText(sb.toString());
-                });
-            });
-        }
-
-        // Kecepatan Animasi Sistem (0x / 0.5x / 1x)
-        c.addView(Ui.textW(this, "Kecepatan Animasi Sistem", 13, Ui.INK, 700));
-        float curAnim = Priv.getAnimScale(this);
-        String animNow = curAnim <= 0.05f ? "0x (Instan)" : curAnim <= 0.6f ? "0.5x (Cepat)" : "1x (Normal)";
-        c.addView(chipRow(new String[]{"0x (Instan)", "0.5x (Cepat)", "1x (Normal)"}, animNow, pick -> {
-            if (!Priv.fullControl(this)) { showPrivilegeHubDialog(); return; }
-            float val = pick.startsWith("0x") ? 0f : pick.startsWith("0.5x") ? 0.5f : 1f;
-            bg.execute(() -> {
-                boolean ok = Priv.setAnimScale(this, val);
-                ui.post(() -> {
-                    toast(ok ? "Skala animasi diatur ke " + pick : "Gagal mengubah skala animasi.");
-                    if (ok) showTab(tab);
-                });
-            });
-        }));
-
-        // Fixed Performance Mode & Cached Apps Freezer
-        c.addView(toggleRow("Fixed Performance Mode",
-                "Kunci performa CPU/GPU stabil saat gaming (Android 11+)",
-                prefs.get("fixed_perf", false), on -> {
-                    if (!Priv.fullControl(this)) { showPrivilegeHubDialog(); return; }
-                    prefs.set("fixed_perf", on);
-                    bg.execute(() -> {
-                        boolean ok = Priv.setFixedPerformanceMode(this, on);
-                        ui.post(() -> toast(ok ? "Fixed Performance Mode: " + (on ? "Aktif" : "Mati")
-                                : "Perangkat belum mendukung mode ini."));
-                    });
-                }));
-        c.addView(toggleRow("Cached Apps Freezer",
-                "Bekukan aplikasi ter-cache di RAM agar bebas lag & hemat baterai",
-                prefs.get("apps_freezer", true), on -> {
-                    if (!Priv.fullControl(this)) { showPrivilegeHubDialog(); return; }
-                    prefs.set("apps_freezer", on);
-                    bg.execute(() -> {
-                        boolean ok = Priv.setCachedAppsFreezer(this, on);
-                        ui.post(() -> toast(ok ? "Cached Apps Freezer: " + (on ? "Aktif" : "Mati")
-                                : "Gagal mengubah Apps Freezer."));
-                    });
-                }));
-
-        LinearLayout act = Ui.row(this);
-        Ui.margins(act, this, 0, 10, 0, 0);
-        TextView dozeBtn = Ui.pillButton(this, "Force Deep Doze", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12f);
-        dozeBtn.setOnClickListener(v -> {
-            if (!Priv.fullControl(this)) { showPrivilegeHubDialog(); return; }
-            bg.execute(() -> {
-                boolean ok = Priv.forceDeepDoze(this);
-                ui.post(() -> toast(ok ? "Deep Doze diaktifkan — standby lebih irit!" : "Gagal mengaktifkan Doze."));
-            });
-        });
-        act.addView(dozeBtn, Ui.lpWeight(1));
-        View gap = new View(this); gap.setLayoutParams(Ui.lp(Ui.dp(this, 8), 1));
-        act.addView(gap);
-        TextView artBtn = Ui.pillButton(this, "Optimasi ART Focus", Ui.TINT_CREAM, Ui.INDIGO_DEEP, 12f);
-        artBtn.setOnClickListener(v -> {
-            if (!Priv.fullControl(this)) { showPrivilegeHubDialog(); return; }
-            List<String> targets = new ArrayList<>(prefs.focusApps());
-            if (targets.isEmpty()) {
-                toast("Tambahkan game/aplikasi di tab Focus terlebih dahulu.");
-                return;
-            }
-            toast("Mengompilasi speed-profile ART untuk " + targets.size() + " aplikasi...");
-            bg.execute(() -> {
-                int n = Priv.compileSpeedProfileBatch(this, targets);
-                ui.post(() -> toast(n > 0 ? n + " aplikasi dioptimasi (speed-profile)!" : "Gagal menjalankan optimasi ART."));
-            });
-        });
-        act.addView(artBtn, Ui.lpWeight(1));
-        c.addView(act);
-    }
 
     private void trimCaches() {
         if (!Priv.fullControl(this)) {
@@ -1591,11 +1377,11 @@ public class MainActivity extends Activity {
                 + "\n• Boost Performa: bebaskan RAM maksimal untuk gaming/multitasking."
                 + "\nWhitelist, keyboard, launcher & Shizuku tetap aman.";
         new AlertDialog.Builder(this)
-                .setTitle("Boost & Pendingin HP")
-                .setMessage(info)
-                .setPositiveButton("Boost + Dinginkan", (d, w) -> doBoost(keepPkg, true))
-                .setNeutralButton("Boost Performa", (d, w) -> doBoost(keepPkg, false))
-                .setNegativeButton("Batal", null)
+                .setTitle(Lang.tr(prefs, "Boost & Pendingin HP"))
+                .setMessage(Lang.tr(prefs, info))
+                .setPositiveButton(Lang.tr(prefs, "Boost + Dinginkan"), (d, w) -> doBoost(keepPkg, true))
+                .setNeutralButton(Lang.tr(prefs, "Boost Performa"), (d, w) -> doBoost(keepPkg, false))
+                .setNegativeButton(Lang.tr(prefs, "Batal"), null)
                 .show();
     }
 
@@ -1856,6 +1642,7 @@ public class MainActivity extends Activity {
             });
             box.addView(more);
         }
+            translateTree(box);
     }
 
     private void buildTask(LinearLayout page) {
@@ -1947,6 +1734,7 @@ public class MainActivity extends Activity {
             box.addView(emptyState("Tidak ada proses di filter ini.",
                     "Coba filter lain, atau tekan Boost RAM di Dashboard."));
         }
+            translateTree(box);
     }
 
     private LinearLayout taskRow(Apps.App a, Set<String> wl) {
@@ -2187,6 +1975,9 @@ public class MainActivity extends Activity {
                 int h = hIn.getText().toString().trim().isEmpty() ? 0
                         : Integer.parseInt(hIn.getText().toString().trim());
                 if (dpi < 120 || dpi > 800) { toast("DPI harus 120-800."); return; }
+                if ((w != 0 && (w < 240 || w > 4320)) || (h != 0 && (h < 240 || h > 4320))) {
+                    toast("Resolusi harus 240-4320."); return;
+                }
                 confirmDpi("Manual", w, h, dpi);
             } catch (Exception e) { toast("Isi DPI dengan angka ya."); }
         });
@@ -2258,7 +2049,7 @@ public class MainActivity extends Activity {
                 page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
                 LinearLayout uc = card(page, 18);
                 uc.addView(Ui.textW(this, "Ramzy v" + myVersionName(), 18, Ui.INK, 800));
-                uc.addView(Ui.text(this, CHANGELOG_NOW, 12.5f, Ui.SUB, false));
+                uc.addView(Ui.text(this, changelogNow(), 12.5f, Ui.SUB, false));
                 TextView chk = Ui.pillButton(this, tr3("Cek Update Sekarang", "Check for Updates Now", "Buscar ahora"),
                         Ui.YELLOW, Ui.ON_YELLOW, 13f);
                 chk.setOnClickListener(v -> checkForUpdate(true));
@@ -2516,37 +2307,7 @@ public class MainActivity extends Activity {
         return Ui.appLang(prefs);
     }
     private boolean isIdLang() { return "id".equals(appLang()); }
-    private String tr(String id, String en) { return isIdLang() ? id : en; }
-    private static final String[][] DICT = {
-        {"Pengaturan","Settings","Ajustes"},{"Tema Tampilan","Appearance Theme","Tema"},
-        {"Cek Update","Check Updates","Buscar actualizaciones"},{"DPI & Rasio Layar","DPI & Screen Ratio","DPI y pantalla"},
-        {"Keamanan","Security","Seguridad"},{"Jaringan","Network","Red"},{"Cas & Panas","Charging & Heat","Carga y calor"},
-        {"Hapus Bawaan HP","Remove Bloatware","Quitar bloatware"},{"Lainnya","More","Mas"},
-        {"Semua","All","Todo"},{"Non-Sistem","Non-System","No sistema"},{"Sistem","System","Sistema"},
-        {"Dibekukan","Frozen","Congeladas"},{"Cari aplikasi…","Search apps…","Buscar apps…"},
-        {"Batasi Background Otomatis","Auto Restrict Background","Restringir fondo"},
-        {"Whitelist Otomatis (Chat, Alarm, Musik)","Auto Whitelist (Chat, Alarm, Music)","Lista blanca automatica"},
-        {"Tambah","Add","Anadir"},{"Memuat aplikasi...","Loading apps...","Cargando apps..."},
-        {"Fokus","Focus","Enfoque"},{"Mulai Focus Mode","Start Focus Mode","Iniciar enfoque"},
-        {"Berhenti","Stop","Detener"},{"Boost Sekarang","Boost Now","Optimizar ahora"},
-        {"Aplikasi Fokus","Focus Apps","Apps de enfoque"},{"Game","Games","Juegos"},
-        {"Aplikasi Biasa","Regular Apps","Apps normales"},{"Fokus Saya","My Focus","Mi enfoque"},
-        {"Pindai Sekarang","Scan Now","Escanear ahora"},{"Hasil Pindai","Scan Results","Resultados"},
-        {"Suhu Baterai","Battery Temperature","Temperatura"},{"Dinginkan Sekarang","Cool Down Now","Enfriar ahora"},
-        {"Tentang","About","Acerca de"},{"Versi","Version","Version"},
-        {"Putar Ulang Intro & Setup Awal","Replay Intro & Setup","Repetir intro"},
-        {"Support Kreator","Support Creator","Apoya al creador"},
-        {"Dukung di Saweria","Support on Saweria","Apoyar en Saweria"},
-        {"Bahasa","Language","Idioma"},{"Kembali","Back","Atras"},
-        {"Batal","Cancel","Cancelar"},{"Simpan","Save","Guardar"},{"Hapus","Delete","Eliminar"},
-        {"Buka","Open","Abrir"},{"Tutup","Close","Cerrar"},{"Aktif","Active","Activo"},
-        {"Nonaktif","Inactive","Inactivo"},{"Terang","Light","Claro"},{"Gelap","Dark","Oscuro"},
-        {"Otomatis","Automatic","Automatico"},{"Kecil","Small","Pequeno"},{"Besar","Large","Grande"},
-        {"Ukuran Tampilan","Display Size","Tamano"},{"Warna Tema","Theme Color","Color del tema"},
-        {"Mode Gelap","Dark Mode","Modo oscuro"},{"Izin","Permissions","Permisos"},
-        {"Akses Penggunaan","Usage Access","Acceso de uso"},{"Overlay","Overlay","Superposicion"},
-        {"Notifikasi","Notifications","Notificaciones"},{"Muat lagi","Load more","Cargar mas"},
-    };
+    private String tr(String id, String en) { return isIdLang() ? id : ("es".equals(appLang()) ? Lang.tr(prefs, id) : en); }
     private void translateTree(View v) {
         Lang.translateTree(prefs, v);
     }
@@ -2557,7 +2318,7 @@ public class MainActivity extends Activity {
 
     private String displayVersion() {
         String v = myVersionName();
-        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.10.0" : v;
+        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.15.6" : v;
     }
 
     private void showSplashAndOnboarding(boolean forceOnboarding) {
@@ -2753,23 +2514,29 @@ public class MainActivity extends Activity {
         LinearLayout phCol = Ui.col(this);
         phCol.setPadding(Ui.dp(this, 12), 0, 0, 0);
         phCol.addView(Ui.textW(this, tr("Privasi & Transparansi", "Privacy & Transparency"), 19, Ui.INK, 800));
-        phCol.addView(Ui.text(this, tr("100% lokal di perangkatmu", "100% local on your device"), 12, Ui.SUB, false));
+        phCol.addView(Ui.text(this, tr3("Data lokal, internet seperlunya", "Local data, internet only when needed", "Datos locales, internet solo si hace falta"), 12, Ui.SUB, false));
         privHead.addView(phCol, Ui.lpWeight(1));
         privCard.addView(privHead);
 
-        TextView privBody = Ui.text(this, tr(
-                "Semua fitur Ramzy bekerja langsung di perangkatmu tanpa server eksternal:\n\n"
+        TextView privBody = Ui.text(this, tr3(
+                "Data Ramzy tinggal di perangkatmu. Internet hanya dipakai untuk cek update dari GitHub dan ping kapsul overlay (1.1.1.1) bila kamu menyalakannya:\n\n"
                 + "• Tidak ada iklan, akun, analitik, atau penjualan data.\n"
                 + "• Akses Penggunaan: mendeteksi aplikasi aktif untuk Focus Mode & Task Manager.\n"
                 + "• Tampil di Atas Aplikasi: menampilkan kapsul RAM & ping melayang saat diminta.\n"
                 + "• Notifikasi: tombol kontrol cepat saat Focus Mode berjalan.\n"
-                + "• Shizuku / Root (opsional): menjalankan perintah optimasi hanya saat kamu menekan Boost atau Focus.",
-                "Every Ramzy feature runs directly on your device with no external servers:\n\n"
-                + "• No ads, accounts, analytics, or data collection.\n"
+                + "• Shizuku / Root (opsional): menjalankan perintah optimasi saat kamu menekan Boost/Focus atau penjaga otomatis yang kamu aktifkan.",
+                "Your Ramzy data stays on your device. Internet is only used to check GitHub for updates and for the overlay capsule ping (1.1.1.1) if you enable it:\n\n"
+                + "• No ads, accounts, analytics, or data selling.\n"
                 + "• Usage Access: detects the active app for Focus Mode & Task Manager.\n"
                 + "• Display Over Apps: shows the optional floating RAM & ping capsule.\n"
                 + "• Notifications: quick controls while Focus Mode is running.\n"
-                + "• Shizuku / Root (optional): runs optimization commands only when you trigger Boost or Focus."),
+                + "• Shizuku / Root (optional): runs optimization commands when you tap Boost/Focus or an automatic guard you enabled.",
+                "Tus datos de Ramzy quedan en tu dispositivo. Internet solo se usa para buscar actualizaciones en GitHub y para el ping de la capsula (1.1.1.1) si lo activas:\n\n"
+                + "• Sin anuncios, cuentas, analitica ni venta de datos.\n"
+                + "• Acceso de uso: detecta la app activa para Enfoque y Tareas.\n"
+                + "• Mostrar sobre apps: capsula flotante de RAM y ping si la pides.\n"
+                + "• Notificaciones: controles rapidos durante el modo enfoque.\n"
+                + "• Shizuku / Root (opcional): ejecuta comandos al pulsar Boost/Enfoque o un guardian automatico que actives."),
                 12.5f, Ui.INK, false);
         privBody.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
         privCard.addView(privBody);
@@ -2917,7 +2684,8 @@ public class MainActivity extends Activity {
         sc.addView(stack);
         splashOverlay.addView(sc, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-    }
+        translateTree(splashOverlay);
+    } { if (splashOverlay != null) translateTree(splashOverlay); }
 
     private LinearLayout introPermRow(String title, String desc, boolean granted, Runnable onGrant) {
         LinearLayout row = Ui.row(this);
@@ -2973,15 +2741,16 @@ public class MainActivity extends Activity {
         msg.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 4));
         box.addView(msg);
 
+        translateTree(box);
         new AlertDialog.Builder(this)
                 .setView(box)
-                .setPositiveButton(tr("Support via Saweria", "Support via Saweria"), (d, w) -> {
+                .setPositiveButton(Lang.tr(prefs, "Support via Saweria"), (d, w) -> {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW,
                                 Uri.parse("https://saweria.co/MHFADev")));
                     } catch (Exception e) { toast("https://saweria.co/MHFADev"); }
                 })
-                .setNegativeButton(tr("Nanti Saja", "Maybe Later"), null)
+                .setNegativeButton(Lang.tr(prefs, "Nanti Saja"), null)
                 .show();
     }
 
@@ -2990,10 +2759,17 @@ public class MainActivity extends Activity {
     // Format: {"versionCode":27,"versionName":"4.11.2","changelog":"..." atau [...],"url":"https://...apk","sha256":"(opsional)"}
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
-    private static final String CHANGELOG_NOW =
-            "- Screenshot listing F-Droid dari HP asli\n"
-            + "- Source open source GPL-3.0, bersih-bersih izin & kode mati\n"
-            + "- Persiapan submit F-Droid";
+    private String changelogNow() {
+        return tr3("- Bahasa full: semua teks kini diterjemahkan Indonesia/English/Español\n"
+                + "- Audit publik: updater lebih aman (HTTPS GitHub saja + cek tanda tangan), hapus permanen & debloat diperketat\n"
+                + "- Kode mati Berkas/Jaringan/Kernel Telemetry dibuang, izin tak terpakai dicabut",
+                "- Full language support: every text now translated in Indonesian/English/Spanish\n"
+                + "- Public audit: safer updater (GitHub HTTPS only + signature check), stricter permanent delete & debloat\n"
+                + "- Dead Files/Network/Kernel Telemetry code removed, unused permissions dropped",
+                "- Idioma completo: todo el texto traducido en indonesio/ingles/espanol\n"
+                + "- Auditoria publica: actualizador mas seguro (solo HTTPS de GitHub + firma), borrado permanente y debloat mas estrictos\n"
+                + "- Codigo muerto de Archivos/Red/Telemetria eliminado, permisos sin uso retirados");
+    }
 
     private volatile boolean updateDownloading = false;
     private volatile boolean updateCancelRequested = false;
@@ -3067,7 +2843,7 @@ public class MainActivity extends Activity {
             listCard.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 16, this));
             listCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
             Ui.margins(listCard, this, 0, 14, 0, 12);
-            listCard.addView(Ui.text(this, CHANGELOG_NOW, 12.5f, Ui.INK, false));
+            listCard.addView(Ui.text(this, changelogNow(), 12.5f, Ui.INK, false));
             box.addView(listCard);
 
             final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
@@ -3079,6 +2855,7 @@ public class MainActivity extends Activity {
             ok.setOnClickListener(v -> dlg.dismiss());
             box.addView(ok, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            translateTree(box);
             dlg.show();
         }
         prefs.setLastSeenVersion(vc);
@@ -3244,7 +3021,7 @@ public class MainActivity extends Activity {
         laterBtn.setOnClickListener(v -> dlg.dismiss());
         final String finalUrl = apkUrl;
         goBtn.setOnClickListener(v -> {
-            if (finalUrl == null || finalUrl.isEmpty() || !finalUrl.startsWith("http")) {
+            if (!isAllowedUpdateUrl(finalUrl)) {
                 toast("Link APK update belum tersedia di update.json.");
                 return;
             }
@@ -3253,6 +3030,7 @@ public class MainActivity extends Activity {
         });
 
         // Animasi masuk popup rapi (scale 0.94 -> 1.0 + fade)
+        translateTree(box);
         animatePopupEnter(box);
         dlg.show();
     }
@@ -3372,6 +3150,7 @@ public class MainActivity extends Activity {
             }
         });
 
+        translateTree(box);
         animatePopupEnter(box);
         dlg.show();
 
@@ -3424,6 +3203,7 @@ public class MainActivity extends Activity {
                 String currentUrl = apkUrl;
                 java.net.HttpURLConnection conn = null;
                 for (int hops = 0; hops < 6; hops++) {
+                    if (!isAllowedUpdateUrl(currentUrl)) throw new java.io.IOException("Host update tidak diizinkan");
                     conn = (java.net.HttpURLConnection) new java.net.URL(currentUrl).openConnection();
                     conn.setConnectTimeout(12_000);
                     conn.setReadTimeout(20_000);
@@ -3435,7 +3215,7 @@ public class MainActivity extends Activity {
                         String loc = conn.getHeaderField("Location");
                         conn.disconnect();
                         if (loc == null || loc.isEmpty()) throw new java.io.IOException("Redirect tidak valid");
-                        currentUrl = loc;
+                        currentUrl = new java.net.URL(new java.net.URL(currentUrl), loc).toString();
                         continue;
                     }
                     if (code != 200) throw new java.io.IOException("HTTP " + code);
@@ -3444,6 +3224,7 @@ public class MainActivity extends Activity {
                 if (conn == null) throw new java.io.IOException("Koneksi gagal");
 
                 final long total = conn.getContentLengthLong();
+                if (total > 64L * 1024 * 1024) throw new java.io.IOException("File update terlalu besar");
                 long downloaded = 0L;
                 long startTimeMs = System.currentTimeMillis();
                 long lastUiUpdateMs = 0L;
@@ -3456,6 +3237,7 @@ public class MainActivity extends Activity {
                         if (updateCancelRequested) throw new InterruptedException("Dibatalkan");
                         out.write(buf, 0, n);
                         downloaded += n;
+                        if (downloaded > 64L * 1024 * 1024) throw new java.io.IOException("File update terlalu besar");
                         long now = System.currentTimeMillis();
                         if (now - lastUiUpdateMs >= 160 || (total > 0 && downloaded >= total)) {
                             lastUiUpdateMs = now;
@@ -3583,6 +3365,17 @@ public class MainActivity extends Activity {
         });
     }
 
+    private boolean isAllowedUpdateUrl(String url) {
+        try {
+            java.net.URL u = new java.net.URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) return false;
+            String host = u.getHost().toLowerCase(Locale.US);
+            return host.equals("github.com") || host.equals("raw.githubusercontent.com")
+                    || host.equals("objects.githubusercontent.com")
+                    || host.equals("release-assets.githubusercontent.com");
+        } catch (Exception e) { return false; }
+    }
+
     private boolean isValidUpdateApk(java.io.File apkFile, int expectedVc, String expectedSha256) {
         if (apkFile == null || !apkFile.exists() || apkFile.length() < 100 * 1024) return false;
         try {
@@ -3591,6 +3384,16 @@ public class MainActivity extends Activity {
             if (pi == null) return false;
             if (!getPackageName().equals(pi.packageName)) return false;
             if (expectedVc > 0 && pi.getLongVersionCode() < expectedVc) return false;
+            // Tanda tangan APK update harus sama persis dengan app terpasang
+            android.content.pm.PackageInfo cur = getPackageManager().getPackageInfo(
+                    getPackageName(), android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            android.content.pm.PackageInfo arc = getPackageManager().getPackageArchiveInfo(
+                    apkFile.getAbsolutePath(), android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
+            if (cur.signingInfo == null || arc == null || arc.signingInfo == null) return false;
+            android.content.pm.Signature[] a = cur.signingInfo.getApkContentsSigners();
+            android.content.pm.Signature[] sigB = arc.signingInfo.getApkContentsSigners();
+            if (a == null || sigB == null || a.length != sigB.length) return false;
+            for (int i = 0; i < a.length; i++) if (!a[i].equals(sigB[i])) return false;
             if (expectedSha256 != null && !expectedSha256.isEmpty()) {
                 java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
                 try (java.io.FileInputStream fis = new java.io.FileInputStream(apkFile)) {
@@ -3874,6 +3677,7 @@ public class MainActivity extends Activity {
             box.addView(more, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
+            translateTree(box);
     }
 
     private LinearLayout focusRow(Apps.App a, Set<String> focusSet, final LinearLayout parentBox) {
@@ -3943,7 +3747,9 @@ public class MainActivity extends Activity {
         title.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
         hero.addView(title);
         TextView desc = Ui.text(this,
-                "Pemeriksaan heuristik lokal: sumber instalasi, ikon tersembunyi, kombinasi izin berisiko, dan aktivitas background yang tidak wajar. Semua diproses di perangkat, tanpa kirim data ke mana pun.",
+                tr3("Pemeriksaan heuristik lokal: sumber instalasi, ikon tersembunyi, kombinasi izin berisiko, dan aktivitas background yang tidak wajar. Hasilnya petunjuk untuk ditinjau, bukan vonis malware. Semua diproses di perangkat.",
+                "Local heuristic check: install source, hidden icons, risky permission combos, and unusual background activity. Results are hints to review, not a malware verdict. Everything runs on-device.",
+                "Revision heuristica local: origen de instalacion, iconos ocultos, permisos riesgosos y actividad en fondo inusual. Son pistas para revisar, no un veredicto de malware. Todo se procesa en el dispositivo."),
                 12.5f, Ui.SUB, false);
         desc.setGravity(Gravity.CENTER);
         desc.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), Ui.dp(this, 16));
@@ -4154,17 +3960,6 @@ public class MainActivity extends Activity {
         return c;
     }
 
-    private void restoreSearchFocus() {
-        // Setelah rebuild karena mengetik, kembalikan fokus ke kolom cari.
-        ui.postDelayed(() -> {
-            View root = content.getChildAt(0);
-            EditText et = findEditText(root);
-            if (et != null) {
-                et.requestFocus();
-                et.setSelection(et.getText().length());
-            }
-        }, 60);
-    }
 
     private EditText findEditText(View v) {
         if (v instanceof EditText) return (EditText) v;
@@ -4199,7 +3994,16 @@ public class MainActivity extends Activity {
         "com.android.packageinstaller", "com.google.android.packageinstaller",
         "com.android.permissioncontroller", "com.android.shell",
         "com.android.providers.settings", "com.android.providers.media",
-        "com.android.externalstorage", "com.android.documentsui"
+        "com.android.externalstorage", "com.android.documentsui",
+        "com.android.vending", "com.google.android.webview", "com.android.webview",
+        "com.android.bluetooth", "com.android.nfc",
+        "com.android.providers.telephony", "com.android.providers.contacts",
+        "com.android.providers.downloads", "com.android.keychain",
+        "com.android.certinstaller", "com.android.captiveportallogin",
+        "com.android.networkstack", "com.android.tethering",
+        "com.google.android.modulemetadata", "com.android.modulemetadata",
+        "com.google.android.permissioncontroller", "com.android.vpndialogs",
+        "com.android.managedprovisioning", "com.android.storagemanager"
     };
     private boolean isCriticalPkg(String pkg) {
         if (Priv.isProtectedPkg(this, pkg)) return true;
@@ -4459,127 +4263,6 @@ public class MainActivity extends Activity {
     }
 
     // ================= Jaringan =================
-    private TextView netOut;
-    private void buildNetwork(LinearLayout page) {
-        page.addView(sectionTitle("Jaringan"));
-        LinearLayout info = card(page, 18);
-        LinearLayout r = Ui.row(this);
-        r.addView(iconTile(Ui.I_GLOBE, Ui.TINT_SKY, Ui.INDIGO_DEEP, 46));
-        LinearLayout col = Ui.col(this); col.setPadding(Ui.dp(this, 12), 0, 0, 0);
-        col.addView(Ui.textW(this, "Koneksi saat ini", 14, Ui.INK, 700));
-        TextView ipLine = Ui.text(this, "IP lokal: " + localIp() + "\nIP publik: mengecek...", 12.5f, Ui.SUB, false);
-        col.addView(ipLine);
-        r.addView(col, Ui.lpWeight(1));
-        info.addView(r);
-        bg.execute(() -> {
-            String pub = Tools.publicIp();
-            ui.post(() -> ipLine.setText("IP lokal: " + localIp() + "\nIP publik: " + pub));
-        });
-        LinearLayout c = card(page, 18);
-        netOut = Ui.text(this, "Hasil alat jaringan muncul di sini.", 13, Ui.INK, false);
-        netOut.setBackground(Ui.rounded(Ui.TINT_GREY, 14, this));
-        netOut.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
-        EditText host = Ui.input(this, "Host / IP (mis. google.com atau 192.168.1.1)");
-        host.setText("google.com"); host.setSingleLine(true);
-        host.setBackground(Ui.card(this, 999));
-        host.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 12));
-        c.addView(host);
-        LinearLayout row1 = Ui.row(this); Ui.margins(row1, this, 0, 10, 0, 0);
-        TextView bSpeed = Ui.pillButton(this, "Speedtest", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12f);
-        bSpeed.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        bSpeed.setOnClickListener(v -> {
-            netOut.setText("Speedtest berjalan (unduh ±8 detik)...");
-            bg.execute(() -> {
-                try {
-                    double mbps = Tools.speedTestMbps(8);
-                    long p = Tools.pingMs("1.1.1.1", 3000);
-                    ui.post(() -> netOut.setText(String.format(Locale.US,
-                            "Kecepatan unduh: %.1f Mbps\nPing 1.1.1.1: %s", mbps,
-                            p < 0 ? "timeout" : p + " ms")));
-                } catch (Exception e) { ui.post(() -> netOut.setText("Speedtest gagal: " + e.getMessage())); }
-            });
-        });
-        row1.addView(bSpeed, Ui.lpWeight(1));
-        TextView bPing = Ui.pillButton(this, "Ping", Ui.TINT_CREAM, Ui.INK, 12f);
-        bPing.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        Ui.margins(bPing, this, 8, 0, 0, 0);
-        bPing.setOnClickListener(v -> {
-            String h = host.getText().toString().trim();
-            netOut.setText("Ping " + h + " x4...");
-            bg.execute(() -> {
-                StringBuilder sb = new StringBuilder();
-                long sum = 0; int ok = 0;
-                for (int i = 0; i < 4; i++) {
-                    long ms = Tools.pingMs(h, 3000);
-                    sb.append("Balasan ").append(i + 1).append(": ")
-                      .append(ms < 0 ? "timeout" : ms + " ms").append("\n");
-                    if (ms >= 0) { sum += ms; ok++; }
-                }
-                if (ok > 0) sb.append("Rata-rata: ").append(sum / ok).append(" ms");
-                ui.post(() -> netOut.setText(sb.toString().trim()));
-            });
-        });
-        row1.addView(bPing, Ui.lpWeight(1));
-        TextView bDns = Ui.pillButton(this, "DNS Lookup", Ui.TINT_MINT, Ui.INK, 12f);
-        bDns.setPadding(Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10), Ui.dp(this, 10));
-        Ui.margins(bDns, this, 8, 0, 0, 0);
-        bDns.setOnClickListener(v -> {
-            String h = host.getText().toString().trim();
-            bg.execute(() -> {
-                List<String> ips = Tools.dnsLookup(h);
-                ui.post(() -> netOut.setText(h + " ->\n" + String.join("\n", ips)));
-            });
-        });
-        row1.addView(bDns, Ui.lpWeight(1));
-        c.addView(row1);
-        LinearLayout row2 = Ui.row(this); Ui.margins(row2, this, 0, 8, 0, 0);
-        TextView bScan = Ui.pillButton(this, "IP Scanner (LAN)", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12.5f);
-        bScan.setOnClickListener(v -> {
-            String ip = localIp();
-            if (!ip.contains(".")) { netOut.setText("Tidak terhubung WiFi/LAN."); return; }
-            netOut.setText("Memindai subnet " + ip.substring(0, ip.lastIndexOf('.')) + ".0/24 ...");
-            bg.execute(() -> {
-                try {
-                    List<String> hosts = Tools.scanLan(ip);
-                    ui.post(() -> netOut.setText(hosts.size() + " perangkat hidup:\n"
-                            + String.join("\n", hosts)));
-                } catch (Exception e) { ui.post(() -> netOut.setText("Scan gagal: " + e.getMessage())); }
-            });
-        });
-        row2.addView(bScan, Ui.lpWeight(1));
-        TextView bPort = Ui.pillButton(this, "Port Scan", Ui.TINT_CREAM, Ui.INK);
-        Ui.margins(bPort, this, 8, 0, 0, 0);
-        bPort.setOnClickListener(v -> {
-            String h = host.getText().toString().trim();
-            netOut.setText("Memindai port umum di " + h + "...");
-            bg.execute(() -> {
-                int[] ports = {21, 22, 23, 53, 80, 443, 445, 554, 8080, 8443, 8291, 8728, 3389, 3306, 5432, 6379, 27017};
-                StringBuilder sb = new StringBuilder();
-                for (int p : ports) if (Tools.portOpen(h, p, 700)) sb.append("Port ").append(p).append(" terbuka\n");
-                ui.post(() -> netOut.setText(sb.length() == 0
-                        ? "Tidak ada port umum yang terbuka di " + h : sb.toString().trim()));
-            });
-        });
-        row2.addView(bPort, Ui.lpWeight(1));
-        c.addView(row2);
-        Ui.margins(netOut, this, 0, 12, 0, 0);
-        c.addView(netOut);
-    }
-    private String localIp() {
-        try {
-            java.util.Enumeration<java.net.NetworkInterface> en =
-                    java.net.NetworkInterface.getNetworkInterfaces();
-            while (en.hasMoreElements()) {
-                java.util.Enumeration<java.net.InetAddress> addrs = en.nextElement().getInetAddresses();
-                while (addrs.hasMoreElements()) {
-                    java.net.InetAddress a = addrs.nextElement();
-                    if (!a.isLoopbackAddress() && a instanceof java.net.Inet4Address)
-                        return a.getHostAddress();
-                }
-            }
-        } catch (Exception ignored) { }
-        return "tidak ada";
-    }
 
     // ================= Cas & Panas =================
     private void buildCharge(LinearLayout page) {
