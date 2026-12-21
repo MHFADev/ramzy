@@ -542,6 +542,10 @@ public final class Lang {
         {"Simpan", "Save", "Guardar"},
         {"Login akun", "Log in", "Iniciar sesión"},
         {"Buka", "Open", "Abrir"},
+        {"Liquid Glass (opsional)", "Liquid Glass (optional)", "Cristal liquido (opcional)"},
+        {"Efek kaca transparan di kartu, chip, dan navigasi. Bawaan mati; nyalakan bila suka. Tetap ringan dan terbaca di mode terang maupun gelap.", "Translucent glass on cards, chips, and navigation. Off by default; turn it on if you like it. Stays light and readable in light or dark mode.", "Efecto de cristal translucido en tarjetas, chips y navegacion. Desactivado por defecto; activalo si te gusta. Sigue siendo ligero y legible en modo claro u oscuro."},
+        {"Aktifkan Liquid Glass", "Enable Liquid Glass", "Activar cristal liquido"},
+        {"Matikan untuk tampilan Bento solid yang lebih hemat.", "Turn off for the lighter solid Bento look.", "Desactiva para el aspecto Bento solido mas ligero."},
     };
 
     private static final String[][] PHRASES = {

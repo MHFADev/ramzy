@@ -69,8 +69,8 @@ public final class Prefs {
 
     public int themeId() { return sp.getInt("theme_id", 0); }
     public void setThemeId(int v) { sp.edit().putInt("theme_id", v).apply(); }
-    public boolean glassStyle() { return false; }
-    public void setGlassStyle(boolean v) { sp.edit().putBoolean("glass_style", false).apply(); }
+    public boolean glassStyle() { return sp.getBoolean("glass_style", false); }
+    public void setGlassStyle(boolean v) { sp.edit().putBoolean("glass_style", v).apply(); }
     public boolean onboardingDone() { return sp.getBoolean("onboarding_done", false); }
     public void setOnboardingDone(boolean v) { sp.edit().putBoolean("onboarding_done", v).apply(); }
     public String userPreset() { return sp.getString("user_preset", "balanced"); }

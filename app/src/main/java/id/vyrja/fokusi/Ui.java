@@ -528,7 +528,7 @@ public final class Ui {
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         boolean dark = mode == 2 || (mode == 0 && systemDark);
         THEME_ID = prefs.themeId();
-        GLASS_STYLE = false;
+        GLASS_STYLE = prefs.glassStyle();
         SCALE = prefs.uiScale();
         applyTheme(dark);
     }
@@ -616,7 +616,9 @@ public final class Ui {
 
     /** Bayangan lembut berwarna (ambient + spot shadow API 28+) agar kartu kaca terasa melayang. */
     public static void applyGlassShadow(View v, float elevationDp, int tintColor) {
-        v.setElevation(dp(v.getContext(), Math.min(4f, elevationDp * 0.35f)));
+        float e = GLASS_STYLE ? Math.min(8f, elevationDp * 1.15f)
+                : Math.min(4f, elevationDp * 0.35f);
+        v.setElevation(dp(v.getContext(), e));
     }
 
     // ================= Optical Liquid Glass Drawable (iPhone-Grade) =================
@@ -638,6 +640,7 @@ public final class Ui {
         private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint accentPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final Paint pressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF rect = new RectF();
         private final RectF strokeRect = new RectF();
@@ -679,29 +682,25 @@ public final class Ui {
             lastH = h;
             if (w <= 0 || h <= 0) return;
 
-            int cTop, cMid, cBot;
-            if (smoked) {
-                cTop = withAlpha(baseColor, 184);
-                cMid = withAlpha(baseColor, 148);
-                cBot = withAlpha(baseColor, 168);
-            } else if (darkSurface) {
-                cTop = baseColor;
-                cMid = baseColor;
-                cBot = baseColor;
-            } else {
-                cTop = baseColor;
-                cMid = baseColor;
-                cBot = baseColor;
-            }
+            int base = smoked ? blendColors(baseColor, Color.BLACK, 0.06f) : baseColor;
+            int alphaTop = darkSurface ? 212 : 198;
+            int alphaBot = darkSurface ? 190 : 188;
+            int top = withAlpha(blendColors(base, Color.WHITE, darkSurface ? 0.16f : 0.30f), alphaTop);
+            int bot = withAlpha(blendColors(base, Color.BLACK, darkSurface ? 0.10f : 0.03f), alphaBot);
+            fillPaint.setShader(new LinearGradient(0, 0, w * 0.35f, h, top, bot, Shader.TileMode.CLAMP));
 
-            // Solid clean surface — no noisy gradients or harsh glare
-            fillPaint.setShader(null);
-            fillPaint.setColor(smoked ? baseColor : (darkSurface ? CARD : CARD));
-            sheenPaint.setShader(null);
-            sheenPaint.setColor(Color.TRANSPARENT);
-            rimPaint.setShader(null);
-            rimPaint.setColor(smoked ? Color.argb(38, 255, 255, 255)
-                    : (darkSurface ? HAIRLINE : HAIRLINE));
+            int sheenTop = Color.argb(darkSurface ? 34 : 86, 255, 255, 255);
+            sheenPaint.setShader(new LinearGradient(0, 0, w * 0.55f, h * 0.65f,
+                    sheenTop, withAlpha(Color.WHITE, 0), Shader.TileMode.CLAMP));
+
+            int rimA = Color.argb(darkSurface ? 96 : 190, 255, 255, 255);
+            int rimB = Color.argb(darkSurface ? 30 : 70, 255, 255, 255);
+            rimPaint.setShader(new LinearGradient(0, 0, w, h, rimA, rimB, Shader.TileMode.CLAMP));
+
+            accentPaint.setShader(new RadialGradient(w * 0.82f, h * 0.12f,
+                    Math.max(24f, Math.max(w, h) * 0.55f),
+                    withAlpha(accentGlow, darkSurface ? 46 : 64), withAlpha(accentGlow, 0),
+                    Shader.TileMode.CLAMP));
         }
 
         @Override public void draw(Canvas canvas) {
@@ -713,6 +712,7 @@ public final class Ui {
             float r = Math.min(radiusPx, Math.min(w, h) / 2f);
             rect.set(b.left, b.top, b.right, b.bottom);
             canvas.drawRoundRect(rect, r, r, fillPaint);
+            canvas.drawRoundRect(rect, r, r, accentPaint);
             canvas.drawRoundRect(rect, r, r, sheenPaint);
 
             if (pressAlpha > 0.01f) {
@@ -722,7 +722,7 @@ public final class Ui {
                 int glowCol = Color.argb((int) (pressAlpha * (smoked || darkSurface ? 46 : 85)), 255, 255, 255);
                 pressPaint.setShader(new RadialGradient(
                         cx, cy, Math.max(16f, rad),
-                        glowCol, Color.TRANSPARENT, Shader.TileMode.CLAMP));
+                        glowCol, withAlpha(Color.WHITE, 0), Shader.TileMode.CLAMP));
                 canvas.drawRoundRect(rect, r, r, pressPaint);
             }
 
@@ -735,6 +735,7 @@ public final class Ui {
             fillPaint.setAlpha(alpha);
             sheenPaint.setAlpha(alpha);
             rimPaint.setAlpha(alpha);
+            accentPaint.setAlpha(alpha);
             invalidateSelf();
         }
 
@@ -761,10 +762,16 @@ public final class Ui {
                 Math.round(Color.blue(c1) * ir + Color.blue(c2) * ratio));
     }
 
+    private static Drawable glassSurface(Context c, float radiusDp, int baseColor,
+                                         boolean darkSurface, boolean smoked) {
+        return new LiquidGlassDrawable(c, baseColor, radiusDp, darkSurface, smoked, YELLOW);
+    }
+
     /**
      * Kartu utama: Optical Liquid Glass sekelas iPhone atau Flat Bento bersih.
      */
     public static Drawable card(Context c, float radiusDp) {
+        if (GLASS_STYLE) return glassSurface(c, radiusDp, CARD, DARK, false);
         GradientDrawable face = rounded(CARD, radiusDp, c);
         face.setStroke(Math.max(1, dp(c, 1f)), HAIRLINE);
         return face;
@@ -772,6 +779,7 @@ public final class Ui {
 
     /** Kartu aksen gelap kontras tinggi. */
     public static Drawable darkCard(Context c, float radiusDp) {
+        if (GLASS_STYLE) return glassSurface(c, radiusDp, DARK_CARD, true, true);
         GradientDrawable d = rounded(DARK_CARD, radiusDp, c);
         d.setStroke(Math.max(1, dp(c, 1f)), DARK ? BORDER : Color.argb(30, 255, 255, 255));
         return d;
@@ -779,6 +787,7 @@ public final class Ui {
 
     /** Kartu berwarna lembut (tint) solid bersih. */
     public static Drawable tintedCard(int color, float radiusDp, Context c) {
+        if (GLASS_STYLE) return glassSurface(c, radiusDp, color, DARK, false);
         GradientDrawable d = rounded(color, radiusDp, c);
         d.setStroke(Math.max(1, dp(c, 1f)), withAlpha(HAIRLINE, 180));
         return d;
@@ -786,6 +795,7 @@ public final class Ui {
 
     /** Kapsul navigasi bawah solid modern. */
     public static Drawable navGlass(Context c) {
+        if (GLASS_STYLE) return glassSurface(c, 28, DARK_CARD, true, true);
         GradientDrawable d = rounded(DARK_CARD, 28, c);
         d.setStroke(Math.max(1, dp(c, 1f)), DARK ? BORDER : Color.argb(36, 255, 255, 255));
         return d;
@@ -793,6 +803,10 @@ public final class Ui {
 
     /** Chip filter & tombol ikon bulat solid bersih. */
     public static Drawable glassChip(Context c, boolean active, float radiusDp) {
+        if (GLASS_STYLE) {
+            return active ? glassSurface(c, radiusDp, DARK_CARD, true, true)
+                    : glassSurface(c, radiusDp, TINT_GREY, DARK, false);
+        }
         GradientDrawable d = rounded(active ? DARK_CARD : TINT_GREY, radiusDp, c);
         if (!active) d.setStroke(Math.max(1, dp(c, 1f)), HAIRLINE);
         return d;
@@ -1730,19 +1744,31 @@ public final class Ui {
      * refraksi Liquid Glass terlihat dalam & hidup sekelas iPhone.
      */
     public static final class AmbientBgView extends View {
-        private final Paint p1 = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint p2 = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private final Paint p3 = new Paint(Paint.ANTI_ALIAS_FLAG);
-        private float scrollOffsetPx = 0f;
+        private final Paint orbPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
         public AmbientBgView(Context c) { super(c); }
 
         public void setScrollOffset(float scrollY) {
-            // Solid background — bebas redraw orb berlebih.
+        }
+
+        private void orb(Canvas canvas, float cx, float cy, float radius, int color) {
+            orbPaint.setShader(new RadialGradient(cx, cy, Math.max(1f, radius),
+                    color, withAlpha(color, 0), Shader.TileMode.CLAMP));
+            canvas.drawCircle(cx, cy, radius, orbPaint);
         }
 
         @Override protected void onDraw(Canvas canvas) {
             canvas.drawColor(BG);
+            if (!GLASS_STYLE) return;
+            float w = getWidth(), h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            float base = Math.max(w, h);
+            orb(canvas, w * 0.10f, h * 0.08f, base * 0.62f,
+                    withAlpha(YELLOW, DARK ? 58 : 84));
+            orb(canvas, w * 0.94f, h * 0.30f, base * 0.50f,
+                    withAlpha(GREEN, DARK ? 42 : 56));
+            orb(canvas, w * 0.52f, h * 0.92f, base * 0.58f,
+                    withAlpha(CORAL, DARK ? 34 : 48));
         }
     }
 

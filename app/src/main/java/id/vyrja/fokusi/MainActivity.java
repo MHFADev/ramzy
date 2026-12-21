@@ -325,7 +325,7 @@ public class MainActivity extends Activity {
                 == android.content.res.Configuration.UI_MODE_NIGHT_YES;
         boolean dark = mode == 2 || (mode == 0 && systemDark);
         Ui.THEME_ID = prefs.themeId();
-        Ui.GLASS_STYLE = false;
+        Ui.GLASS_STYLE = prefs.glassStyle();
         Ui.SCALE = prefs.uiScale();
         Ui.applyTheme(dark);
         getWindow().setStatusBarColor(Ui.BG);
@@ -2372,6 +2372,25 @@ public class MainActivity extends Activity {
             prefs.setThemeId(id);
             showSkeletonThen(this::recreate);
         }));
+
+        c.addView(Ui.textW(this, tr3("Liquid Glass (opsional)",
+                "Liquid Glass (optional)", "Cristal liquido (opcional)"), 13, Ui.INK, 700));
+        c.addView(Ui.text(this, tr3(
+                "Efek kaca transparan di kartu, chip, dan navigasi. Bawaan mati; nyalakan bila suka. Tetap ringan dan terbaca di mode terang maupun gelap.",
+                "Translucent glass on cards, chips, and navigation. Off by default; turn it on if you like it. Stays light and readable in light or dark mode.",
+                "Efecto de cristal translucido en tarjetas, chips y navegacion. Desactivado por defecto; activalo si te gusta. Sigue siendo ligero y legible en modo claro u oscuro."),
+                12, Ui.SUB, false));
+        LinearLayout glassToggle = toggleRow(tr3("Aktifkan Liquid Glass",
+                        "Enable Liquid Glass", "Activar cristal liquido"),
+                tr3("Matikan untuk tampilan Bento solid yang lebih hemat.",
+                        "Turn off for the lighter solid Bento look.",
+                        "Desactiva para el aspecto Bento solido mas ligero."),
+                prefs.glassStyle(), on -> {
+                    prefs.setGlassStyle(on);
+                    showSkeletonThen(this::recreate);
+                });
+        Ui.margins(glassToggle, this, 0, 4, 0, 10);
+        c.addView(glassToggle);
 
         c.addView(Ui.textW(this, "Ukuran UI", 13, Ui.INK, 700));
         c.addView(Ui.text(this, "Kecil muat banyak, Besar enak dibaca. Berlaku ke seluruh aplikasi.",
