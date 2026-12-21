@@ -18,6 +18,17 @@ public final class Lang {
     private static final String[][] ENTRIES = {
         // Navigasi, header & status mode
         {"Beranda", "Home", "Inicio"},
+        // Widget beranda v4.17.0 (satu gaya banana) + Boost terukur
+        {"Widget Beranda", "Home Widget", "Widget de inicio"},
+        {"RAM persen + Boost sekali ketuk, satu gaya banana", "RAM percent + one-tap Boost, one banana style", "RAM en porcentaje + Boost de un toque, un estilo banana"},
+        {"Tambahkan Widget 4x2", "Add 4x2 Widget", "Agregar widget 4x2"},
+        {"Ramzy: membersihkan RAM...", "Ramzy: freeing RAM...", "Ramzy: liberando RAM..."},
+        {"Membersihkan...", "Boosting...", "Optimizando..."},
+        {"Focus siaga", "Focus standby", "Enfoque en espera"},
+        {"Focus nonaktif", "Focus off", "Enfoque apagado"},
+        {"app dihentikan", "apps stopped", "apps detenidas"},
+        {"bebas terukur", "free measured", "libres medidos"},
+        {"selisih kecil, tidak diklaim", "small change, not claimed", "cambio pequeno, sin reclamar"},
         {"Task", "Tasks", "Tareas"},
         {"Focus", "Focus", "Enfoque"},
         {"Lainnya", "More", "Mas"},

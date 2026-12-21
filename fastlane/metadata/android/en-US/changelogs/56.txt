@@ -1,0 +1,1 @@
+RAM maximization: one Boost engine everywhere with honestly measured freed RAM, smarter batching and retry, whitelist-safe. Lighter polling and scroll fix. New home-screen widget 4x2 and 2x2 in one banana style, Boost right from the widget.

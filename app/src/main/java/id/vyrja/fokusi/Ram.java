@@ -69,10 +69,15 @@ public final class Ram {
     }
 
     private static long parseKb(String line) {
-        try {
-            String num = line.replaceAll("[^0-9]", " ").trim().split("\\s+")[0];
-            return Long.parseLong(num);
-        } catch (Exception e) { return 0; }
+        // Pindai digit manual: tanpa regex/split (dipanggil tiap refresh RAM).
+        long v = 0;
+        boolean any = false;
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if (c >= '0' && c <= '9') { v = v * 10 + (c - '0'); any = true; }
+            else if (any) break;
+        }
+        return any ? v : 0;
     }
 
     public static String gb(long bytes) {

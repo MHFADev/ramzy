@@ -12,6 +12,9 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.provider.Settings;
@@ -36,8 +39,46 @@ public final class Apps {
     private static List<App> cachedApps = null;
     private static long cachedAtMs = 0L;
 
-    // Cache ikon terbatas agar memori tetap ringan walau ratusan aplikasi terpasang.
-    private static final LruCache<String, Drawable> ICON_CACHE = new LruCache<>(200);
+    // Cache ikon terbatas BYTES (maks 4 MB), bukan jumlah: ikon launcher
+    // full-size (192-512px) tidak lagi menumpuk di RAM Ramzy sendiri.
+    // Ikon diturunkan ke maks 128px (cukup untuk baris 42dp di layar padat).
+    private static final int ICON_MAX_PX = 128;
+    private static final LruCache<String, Drawable> ICON_CACHE =
+            new LruCache<String, Drawable>(4 * 1024) {
+                @Override protected int sizeOf(String key, Drawable d) {
+                    if (d instanceof BitmapDrawable) {
+                        Bitmap b = ((BitmapDrawable) d).getBitmap();
+                        if (b != null) return Math.max(1, b.getByteCount() / 1024);
+                    }
+                    return 64;
+                }
+            };
+
+    /** Lepas sebagian/semua ikon saat sistem menekan memori (onTrimMemory). */
+    public static void trimIconCache(int level) {
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            ICON_CACHE.evictAll();
+        } else if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE) {
+            ICON_CACHE.trimToSize(2 * 1024);
+        }
+    }
+
+    private static Drawable downsampleIcon(Context ctx, Drawable d) {
+        try {
+            int w = d.getIntrinsicWidth(), h = d.getIntrinsicHeight();
+            if (w <= 0 || h <= 0) { w = ICON_MAX_PX; h = ICON_MAX_PX; }
+            float scale = Math.min(1f, (float) ICON_MAX_PX / Math.max(w, h));
+            int tw = Math.max(1, Math.round(w * scale));
+            int th = Math.max(1, Math.round(h * scale));
+            Bitmap bmp = Bitmap.createBitmap(tw, th, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bmp);
+            d.setBounds(0, 0, tw, th);
+            d.draw(canvas);
+            return new BitmapDrawable(ctx.getResources(), bmp);
+        } catch (Throwable e) {
+            return d;
+        }
+    }
 
     public static final class App {
         public String pkg;
@@ -62,7 +103,10 @@ public final class Apps {
             if (cached != null) return cached;
             try {
                 Drawable d = ctx.getApplicationContext().getPackageManager().getApplicationIcon(pkg);
-                if (d != null) ICON_CACHE.put(pkg, d);
+                if (d != null) {
+                    d = downsampleIcon(ctx.getApplicationContext(), d);
+                    ICON_CACHE.put(pkg, d);
+                }
                 return d;
             } catch (Throwable e) {
                 return null;
@@ -195,8 +239,12 @@ public final class Apps {
         if (dumpsys == null || dumpsys.isEmpty()) return map;
         boolean inSection = false;
         int parsed = 0;
-        String[] lines = dumpsys.split("\n");
-        for (String line : lines) {
+        // Iterasi baris tanpa split(): tidak mengalokasikan array ribuan String.
+        int pos = 0;
+        while (pos < dumpsys.length()) {
+            int nl = dumpsys.indexOf('\n', pos);
+            String line = nl < 0 ? dumpsys.substring(pos) : dumpsys.substring(pos, nl);
+            pos = nl < 0 ? dumpsys.length() : nl + 1;
             if (line.contains("Total PSS by process:")) {
                 inSection = true;
                 continue;
@@ -227,8 +275,47 @@ public final class Apps {
      * - Tanpa akses penuh: fallback ringan via ActivityManager.
      * @return true bila data RAM per-aplikasi berhasil diisi.
      */
+    // Cache hasil dumpsys meminfo 4 detik: refresh Task 4 detik + Boost yang
+    // berdekatan tidak memanggil dumpsys berulang (binder + parsing mahal).
+    private static Map<String, Long> ramCache = null;
+    private static long ramCacheAtMs = 0L;
+
+    public static void invalidateRamCache() {
+        synchronized (CACHE_LOCK) { ramCache = null; ramCacheAtMs = 0L; }
+    }
+
     public static boolean fillRam(Context ctx, List<App> apps) {
         if (apps == null || apps.isEmpty()) return false;
+        Map<String, Long> mem = null;
+        synchronized (CACHE_LOCK) {
+            if (ramCache != null && System.currentTimeMillis() - ramCacheAtMs < 4000L) {
+                mem = new HashMap<>(ramCache);
+            }
+        }
+        if (mem == null) {
+            mem = fillRamUncached(ctx);
+            if (!mem.isEmpty()) {
+                synchronized (CACHE_LOCK) {
+                    ramCache = new HashMap<>(mem);
+                    ramCacheAtMs = System.currentTimeMillis();
+                }
+            }
+        }
+        if (mem.isEmpty()) return false;
+        for (App a : apps) {
+            Long kb = mem.get(a.pkg);
+            if (kb != null) {
+                a.ramKb = kb;
+                a.running = true;
+            } else {
+                a.ramKb = -1;
+                a.running = false;
+            }
+        }
+        return true;
+    }
+
+    private static Map<String, Long> fillRamUncached(Context ctx) {
         Map<String, Long> mem = new HashMap<>();
         if (Priv.fullControl(ctx)) {
             String out = Priv.shell(ctx,
@@ -264,18 +351,7 @@ public final class Apps {
                 }
             } catch (Throwable ignored) { }
         }
-        if (mem.isEmpty()) return false;
-        for (App a : apps) {
-            Long kb = mem.get(a.pkg);
-            if (kb != null) {
-                a.ramKb = kb;
-                a.running = true;
-            } else {
-                a.ramKb = -1;
-                a.running = false;
-            }
-        }
-        return true;
+        return mem;
     }
 
     public static void sortByRam(List<App> apps) {

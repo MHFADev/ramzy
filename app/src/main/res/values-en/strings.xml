@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">Ramzy RAM &amp; Boost</string>
+    <string name="widget_description">RAM percent, Focus status, and a one-tap Boost button on your home screen.</string>
+    <string name="widget_compact_label">Ramzy RAM compact</string>
+    <string name="widget_compact_description">Compact RAM percent and Boost button on your home screen.</string>
+    <string name="widget_boost">Boost</string>
+    <string name="widget_ram_used">RAM used</string>
+    <string name="widget_focus_off">Focus off</string>
+</resources>

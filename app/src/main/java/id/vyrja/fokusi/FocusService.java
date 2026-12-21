@@ -79,6 +79,9 @@ public class FocusService extends Service {
     private volatile long lastBoostAt;
     private volatile long lastSoftBoostAt;
     private volatile long lastChargeGuardAt = 0;
+    private volatile long lastChargeCheckAt = 0;
+    private volatile Set<String> focusSetCache = null;
+    private volatile long focusSetCacheAt = 0;
     private volatile long exitedAt;
     private volatile int lastPingMs = -1;
     private volatile long lastPingAt = 0L;
@@ -87,10 +90,26 @@ public class FocusService extends Service {
     private View overlayView;
     private TextView overlayText;
 
+    // Polling adaptif (v4.17.0): layar mati = berhenti total (cek lagi 15 dtk),
+    // overlay tampil = 2,5 dtk, fokus aktif = 3 dtk, siaga tanpa fokus = 6 dtk.
+    // Service tidak lagi bangun tiap 2,5 dtk selamanya.
     private final Runnable tick = new Runnable() {
         @Override public void run() {
-            scheduleTickWork();
-            handler.postDelayed(this, TICK_MS);
+            long delay = TICK_MS;
+            try {
+                android.os.PowerManager pm =
+                        (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                if (pm != null && !pm.isInteractive()) {
+                    delay = 15_000L;
+                } else {
+                    scheduleTickWork();
+                    boolean overlayOn = overlayView != null && prefs != null && prefs.overlay();
+                    delay = overlayOn ? TICK_MS : (currentFocus != null ? 3000L : 6000L);
+                }
+            } catch (Throwable ignored) {
+                scheduleTickWork();
+            }
+            handler.postDelayed(this, delay);
         }
     };
 
@@ -193,6 +212,7 @@ public class FocusService extends Service {
         }
 
         prefs.setFocusServiceOn(true);
+        RamzyWidgetProvider.updateAll(this);
         if (prefs.bandwidthSaver()) {
             runOnWorker(() -> Priv.setRestrictBackgroundNetwork(this, true));
         }
@@ -236,6 +256,7 @@ public class FocusService extends Service {
     }
 
     private void shutdown() {
+        RamzyWidgetProvider.updateAll(this);
         if (prefs != null && prefs.bandwidthSaver()) {
             runOnWorker(() -> Priv.setRestrictBackgroundNetwork(this, false));
         }
@@ -287,9 +308,11 @@ public class FocusService extends Service {
             }
         }
 
-        // Penjaga panas saat cas >= 40C
+        // Penjaga panas saat cas >= 40C (cek baterai maks 1x/menit, bukan tiap tick)
         if (prefs.chargeGuard()
+                && System.currentTimeMillis() - lastChargeCheckAt > 60_000
                 && System.currentTimeMillis() - lastChargeGuardAt > 300_000) {
+            lastChargeCheckAt = System.currentTimeMillis();
             try {
                 Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
                 if (bat != null) {
@@ -326,14 +349,23 @@ public class FocusService extends Service {
             return;
         }
 
-        Set<String> focusSet = prefs.focusApps();
+        Set<String> focusSet = focusSetCache;
+        if (focusSet == null || System.currentTimeMillis() - focusSetCacheAt > 10_000L) {
+            focusSet = prefs.focusApps();
+            focusSetCache = focusSet;
+            focusSetCacheAt = System.currentTimeMillis();
+        }
         boolean fgIsFocus = focusSet.contains(fg);
 
         if (fgIsFocus) {
             exitedAt = 0;
             boolean justEntered = !fg.equals(currentFocus);
             currentFocus = fg;
-            prefs.setActiveFocus(fg);
+            if (justEntered) {
+                // Tulis prefs hanya saat berubah (dulu tiap tick = I/O terus).
+                prefs.setActiveFocus(fg);
+                RamzyWidgetProvider.updateAll(this);
+            }
             setActiveFocusState(fg);
             if (justEntered) {
                 notifyUser(tr("Fokus: ", "Focus: ", "Enfoque: ")
@@ -358,6 +390,7 @@ public class FocusService extends Service {
                 exitedAt = 0;
                 prefs.setActiveFocus("");
                 setActiveFocusState("");
+                RamzyWidgetProvider.updateAll(this);
                 notifyUser(tr(
                         "Focus Mode siaga — menunggu aplikasi fokus dibuka",
                         "Focus Mode standby — waiting for a focus app",
@@ -388,54 +421,22 @@ public class FocusService extends Service {
             return;
         }
         runOnWorker(() -> {
-            int killed = 0;
-            long freedKb = 0;
             try {
-                Ram before = Ram.read(this);
-                List<Apps.App> apps = Apps.loadAllCached(this, false);
-                boolean haveRam = Apps.fillRam(this, apps);
-                Set<String> keep = Apps.protectedPkgs(this, prefs, activeFocusPkg);
-                String fgNow = Apps.foregroundPkg(this);
-                if (fgNow != null) keep.add(fgNow);
-
+                // Mesin yang sama dengan Dashboard/widget/tile: target terurut
+                // RAM terbesar, perlindungan penuh, freed terukur availMem.
                 long thresholdKb = softMode ? 120L * 1024L : prefs.boostThresholdKb();
-                List<String> targets = new ArrayList<>();
-                for (Apps.App a : apps) {
-                    if (a.system || keep.contains(a.pkg)) continue;
-                    if (haveRam) {
-                        if (!a.running || a.ramKb < thresholdKb) continue;
-                    } else if (softMode) {
-                        continue;
-                    }
-                    targets.add(a.pkg);
-                    if (a.ramKb > 0) freedKb += a.ramKb;
-                }
-                if (!targets.isEmpty()) {
-                    killed = Priv.forceStop(this, targets);
-                    if (!softMode && (prefs.boostProfile() == 2 || prefs.coolMode())) {
-                        Priv.restrictStandby(this, targets);
-                    }
-                }
-                if (!softMode && (killed > 0 || !targets.isEmpty())) {
-                    prefs.addStats(killed, freedKb);
-                }
-                try { Thread.sleep(380); } catch (InterruptedException ie) {
-                    Thread.currentThread().interrupt();
-                }
-                Ram afterRam = Ram.read(this);
+                BoostEngine.Result res = BoostEngine.run(this, prefs, activeFocusPkg,
+                        !softMode && prefs.coolMode(), thresholdKb, !softMode);
                 lastBoostAt = System.currentTimeMillis();
-                prefs.setLastBoostAt(lastBoostAt);
                 String tag = softMode ? tr("Soft Focus: ", "Soft Focus: ", "Enfoque suave: ") : "Boost: ";
-                String log = tag + killed
-                        + tr(" app", " apps", " apps")
-                        + (freedKb > 0 ? " (~" + Ram.mb(freedKb) + ")" : "")
-                        + " • " + before.percent + "% -> " + afterRam.percent + "%";
+                String log = tag + BoostEngine.resultText(prefs, res);
                 if (!softMode) {
                     prefs.setLastLog(log);
                     if (activeFocusPkg != null) {
                         notifyUser(tr("Fokus: ", "Focus: ", "Enfoque: ")
                                 + Apps.labelOf(this, activeFocusPkg) + " • " + log);
                     }
+                    RamzyWidgetProvider.updateAll(this);
                 }
             } catch (Throwable ignored) {
             } finally {

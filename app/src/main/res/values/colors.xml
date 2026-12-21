@@ -1,4 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_bg">#000000</color>
+    <!-- Widget Ramzy mode terang: krem banana, tinta hitam, aksen #FFC400. -->
+    <color name="widget_bg_color">#FFFBEB</color>
+    <color name="widget_ink">#111111</color>
+    <color name="widget_sub">#5F5748</color>
+    <color name="widget_stroke">#111111</color>
+    <color name="widget_track">#EFE7D0</color>
 </resources>

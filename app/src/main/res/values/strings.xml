@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">Ramzy RAM &amp; Boost</string>
+    <string name="widget_description">RAM persen, status Focus, dan tombol Boost sekali ketuk di layar beranda.</string>
+    <string name="widget_compact_label">Ramzy RAM ringkas</string>
+    <string name="widget_compact_description">RAM persen dan tombol Boost ringkas di layar beranda.</string>
+    <string name="widget_boost">Boost</string>
+    <string name="widget_ram_used">RAM terpakai</string>
+    <string name="widget_focus_off">Focus nonaktif</string>
+</resources>

@@ -86,14 +86,21 @@ public class MainActivity extends Activity {
     private Ui.Spark spark;
     private TextView sparkPeak;
 
+    // Polling hanya saat terlihat (onPause melepasnya, layar mati = berhenti):
+    // Dashboard 2 dtk (5 dtk bila panas/Mode Dingin), tab lain cukup
+    // Smart Guard tiap 15 dtk. Dulu 1,5 dtk di SEMUA tab + baca baterai tiap tick.
     private final Runnable refresher = new Runnable() {
         @Override public void run() {
             try {
                 if (tab == TAB_DASH) updateDashboardRam();
                 smartGuardTick();
             } catch (Throwable ignored) { }
+            if (tab != TAB_DASH) {
+                ui.postDelayed(this, 15_000L);
+                return;
+            }
             boolean cool = prefs != null && prefs.get("cool_mode", false);
-            ui.postDelayed(this, (cool || batteryTempC() >= 39f) ? 4500 : 1500);
+            ui.postDelayed(this, (cool || batteryTempC() >= 39f) ? 5000L : 2000L);
         }
     };
 
@@ -153,6 +160,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         syncFocusStatus();
+        RamzyWidgetProvider.updateAll(this);
         // Cek update realtime: tiap aplikasi kembali ke depan (maks 1x/menit)
         long nowMs = System.currentTimeMillis();
         if (nowMs - lastUpdateCheckMs > 60_000) {
@@ -175,6 +183,12 @@ public class MainActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         ui.removeCallbacks(refresher);
+        if (taskTick != null) ui.removeCallbacks(taskTick);
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        Apps.trimIconCache(level);
     }
 
     @Override public void onBackPressed() {
@@ -204,11 +218,14 @@ public class MainActivity extends Activity {
     /** Status Focus di aplikasi mengikuti kenyataan: bila service/notifikasi
      *  sudah mati (dibunuh sistem/user), status di aplikasi ikut mati. */
     private long lastSmartBoostAt = 0;
+    private long lastSmartCheckAt = 0;
     /** Smart Guard: RAM kritis (>85%) -> boost otomatis, cooldown 5 menit. */
     private void smartGuardTick() {
         try {
             if (!prefs.autoBoostCritical()) return;
             long now = System.currentTimeMillis();
+            if (now - lastSmartCheckAt < 20_000L) return;
+            lastSmartCheckAt = now;
             if (now - lastSmartBoostAt < 5 * 60_000L) return;
             Ram r = Ram.read(this);
             if (r != null && Priv.fullControl(this)) {
@@ -221,21 +238,11 @@ public class MainActivity extends Activity {
                     boostNow(null);
                 } else if (r.percent >= 70 && splashOverlay == null
                         && now - lastSmartBoostAt >= 3 * 60_000L) {
-                    // Soft focus ringan agar Ramzy sendiri tetap mulus tanpa kill agresif
+                    // Soft boost hog >=140MB lewat mesin yang sama (perlindungan penuh).
                     lastSmartBoostAt = now;
                     bg.execute(() -> {
                         try {
-                            List<Apps.App> list = Apps.loadAllCached(this, false);
-                            boolean haveRam = Apps.fillRam(this, list);
-                            Set<String> keep = Apps.protectedPkgs(this, prefs, getPackageName());
-                            List<String> targets = new ArrayList<>();
-                            for (Apps.App a : list) {
-                                if (a.system || keep.contains(a.pkg)) continue;
-                                if (haveRam && a.running && a.ramKb >= 140L * 1024L) {
-                                    targets.add(a.pkg);
-                                }
-                            }
-                            if (!targets.isEmpty()) Priv.forceStop(this, targets);
+                            BoostEngine.run(this, prefs, null, false, 140L * 1024L, false);
                         } catch (Throwable ignored) { }
                     });
                 }
@@ -436,7 +443,11 @@ public class MainActivity extends Activity {
         if (navBar != null) navBar.setActiveIndex(navIndexForTab(tab), true);
     }
 
+    private int lastShownTab = -1;
+
     private void showTab(int t) {
+        boolean tabChanged = t != lastShownTab;
+        lastShownTab = t;
         tab = t;
         buildNav();
         content.removeAllViews();
@@ -456,10 +467,10 @@ public class MainActivity extends Activity {
             scroll.addView(outer);
             content.addView(scroll);
         }
-        if (!Ui.isReducedMotion(this)) {
+        if (tabChanged && !Ui.isReducedMotion(this)) {
             page.setAlpha(0f);
             page.setTranslationY(Ui.dp(this, 10));
-        } else {
+        } else if (tabChanged) {
             page.setAlpha(0f);
         }
         try {
@@ -481,9 +492,14 @@ public class MainActivity extends Activity {
             page.addView(err);
         }
         translateTree(page);
-        page.animate().alpha(1f).translationY(0f).setDuration(Ui.isReducedMotion(this) ? 120 : 200)
-                .setInterpolator(Ui.easeOut()).start();
-        Ui.animateChildren(page);
+        if (tabChanged) {
+            page.animate().alpha(1f).translationY(0f).setDuration(Ui.isReducedMotion(this) ? 120 : 200)
+                    .setInterpolator(Ui.easeOut()).start();
+            Ui.animateChildren(page);
+        } else {
+            page.setAlpha(1f);
+            page.setTranslationY(0f);
+        }
     }
 
     // ================= Helper UI =================
@@ -608,10 +624,17 @@ public class MainActivity extends Activity {
         et.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.margins(et, this, 0, 0, 0, 12);
+        // Debounce 220 ms: mengetik tidak lagi me-render ulang daftar tiap huruf.
+        final Runnable[] pending = new Runnable[1];
         et.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
             @Override public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            @Override public void afterTextChanged(Editable s) { onChange.accept(s.toString()); }
+            @Override public void afterTextChanged(Editable s) {
+                if (pending[0] != null) ui.removeCallbacks(pending[0]);
+                final String q = s.toString();
+                pending[0] = () -> onChange.accept(q);
+                ui.postDelayed(pending[0], 220L);
+            }
         });
         return et;
     }
@@ -660,7 +683,24 @@ public class MainActivity extends Activity {
         reloadApps(false);
     }
 
+    private volatile boolean reloadingApps = false;
+
     private void reloadApps(final boolean forceRefresh) {
+        reloadApps(forceRefresh, true, null);
+    }
+
+    /** Muat data tanpa membangun ulang tab (refresh Task tidak lagi reset scroll). */
+    private void reloadAppsQuiet(Runnable afterUi) {
+        reloadApps(false, false, afterUi);
+    }
+
+    private void reloadApps(final boolean forceRefresh, final boolean rebuildUi,
+                            final Runnable afterUi) {
+        if (reloadingApps && !forceRefresh) {
+            if (afterUi != null) ui.post(afterUi);
+            return;
+        }
+        reloadingApps = true;
         bg.execute(() -> {
             try {
                 List<Apps.App> loaded = Apps.loadAllCached(this, forceRefresh);
@@ -669,12 +709,17 @@ public class MainActivity extends Activity {
                 Apps.sortByRam(loaded);
                 final boolean ramOk = haveRam;
                 ui.post(() -> {
+                    reloadingApps = false;
                     apps = loaded;
                     appsLoaded = true;
                     ramKnown = ramOk;
-                    if (tab == TAB_TASK || tab == TAB_FOCUS || tab == TAB_DASH) showTab(tab);
+                    if (rebuildUi && (tab == TAB_TASK || tab == TAB_FOCUS || tab == TAB_DASH)) {
+                        showTab(tab);
+                    }
+                    if (afterUi != null) afterUi.run();
                 });
             } catch (Throwable e) {
+                reloadingApps = false;
                 ui.post(() -> toast("Gagal memuat daftar aplikasi: " + e.getMessage()));
             }
         });
@@ -862,6 +907,7 @@ public class MainActivity extends Activity {
 
         LinearLayout detailCol = Ui.col(this);
         heroPercent = Ui.textW(this, "—%", 34, Ui.ACCENT_ON_DARK, 800);
+        lastHeroPercent = -1;
         heroPercent.setFontFeatureSettings("tnum");
         heroPercent.setSingleLine(true);
         detailCol.addView(heroPercent);
@@ -957,11 +1003,17 @@ public class MainActivity extends Activity {
         return pill;
     }
 
+    private int lastHeroPercent = -1;
+
     private void updateDashboardRam() {
         Ram r = Ram.read(this);
-        ramHistory.add(r.percent / 100f);
-        if (ramHistory.size() > 40) ramHistory.remove(0);
+        if (r.percent != lastHeroPercent || ramHistory.isEmpty()) {
+            ramHistory.add(r.percent / 100f);
+            if (ramHistory.size() > 40) ramHistory.remove(0);
+        }
         if (heroPercent == null || tab != TAB_DASH) return;
+        if (r.percent == lastHeroPercent && heroDetail.getText().length() > 0) return;
+        lastHeroPercent = r.percent;
         heroPercent.setText(r.percent + "%");
         heroDetail.setText(Ram.gb(r.usedBytes) + " / " + Ram.gb(r.totalBytes) + " terpakai");
         heroStatus.setText(r.statusWord() + " • tersedia " + Ram.gb(r.availBytes));
@@ -1235,13 +1287,19 @@ public class MainActivity extends Activity {
                 }));
     }
 
+    private float batteryTempCache = -1f;
+    private long batteryTempCacheAt = 0L;
+
     private float batteryTempC() {
+        long nowMs = System.currentTimeMillis();
+        if (nowMs - batteryTempCacheAt < 10_000L) return batteryTempCache;
+        batteryTempCacheAt = nowMs;
         try {
             Intent i = registerReceiver(null,
                     new android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (i != null) {
                 int t = i.getIntExtra(android.os.BatteryManager.EXTRA_TEMPERATURE, -1);
-                if (t > 0) return t / 10f;
+                if (t > 0) { batteryTempCache = t / 10f; return batteryTempCache; }
             }
         } catch (Exception ignored) { }
         return -1;
@@ -1395,33 +1453,20 @@ public class MainActivity extends Activity {
         toast(coolMode ? "Boosting & mendinginkan HP..." : "Boosting maksimal...");
         if (coolMode) prefs.set("cool_mode", true);
         bg.execute(() -> {
-            Ram before = Ram.read(this);
             float tempBefore = batteryTempC();
-            List<Apps.App> loaded = Apps.loadAllCached(this, false);
-            boolean haveRam = Apps.fillRam(this, loaded);
-            String fg = Apps.foregroundPkg(this);
-            Set<String> keep = Apps.protectedPkgs(this, prefs, keepPkg != null ? keepPkg : fg);
-            List<String> targets = new ArrayList<>();
-            long freed = 0;
-            for (Apps.App a : loaded) {
-                if (a.system || keep.contains(a.pkg)) continue;
-                if (haveRam && !coolMode && (!a.running || a.ramKb < prefs.boostThresholdKb())) continue;
-                targets.add(a.pkg);
-                if (a.ramKb > 0) freed += a.ramKb;
-            }
-            Priv.BoostReport rep = Priv.deepBoostAndCool(this, targets, coolMode);
-            if (prefs.boostProfile() == 2 && Priv.fullControl(this)) {
-                Priv.restrictStandby(this, targets);
-            }
-            prefs.addStats(rep.stopped, freed);
-            try { Thread.sleep(750); } catch (InterruptedException ignored) {}
-            Ram after = Ram.read(this);
-            long ramGain = Math.max(0L, after.availBytes - before.availBytes);
-            String gainStr = ramGain > 1024 * 1024 ? " (+" + Ram.mb(ramGain / 1024) + " bebas)" : "";
+            // Mesin yang sama dengan widget/tile/Focus: target hanya yang
+            // benar-benar berjalan, terurut RAM terbesar, perlindungan penuh,
+            // dan angka bebas = selisih availMem terukur (bukan jumlah PSS).
+            long threshold = coolMode ? 0L : prefs.boostThresholdKb();
+            BoostEngine.Result res = BoostEngine.run(this, prefs, keepPkg, coolMode, threshold, true);
+            Priv.BoostReport rep = res.report;
+            RamzyWidgetProvider.updateAll(this);
             showConfetti();
             String log = (coolMode ? "Boost & Dingin" : "Boost") + " [" + rep.modeLabel + "]: "
-                    + rep.stopped + " app"
-                    + " • RAM " + before.percent + "% → " + after.percent + "%" + gainStr
+                    + BoostEngine.resultText(prefs, res)
+                    + (rep.retried > 0 ? tr3(" • " + rep.retried + " bandel di-retry",
+                            " • " + rep.retried + " stubborn retried",
+                            " • " + rep.retried + " rebeldes reintentadas") : "")
                     + (rep.trimmedCaches ? " • Cache dibersihkan" : "")
                     + (rep.droppedKernelCaches ? " • Kernel drop_caches" : "")
                     + (tempBefore > 0 ? String.format(Locale.ROOT, " • %.1f°C", tempBefore) : "");
@@ -1447,6 +1492,8 @@ public class MainActivity extends Activity {
 
     // ================= Task Manager =================
 
+    private Runnable taskTick = null;
+    private int taskShown = 60;
     private String wlSearch = "";
     private String wlFilter = "all";
     private int wlShown = 60;
@@ -1494,9 +1541,7 @@ public class MainActivity extends Activity {
                 wlSearch, q -> {
                     wlSearch = q;
                     wlShown = 60;
-                    if (wlSearchTask != null) ui.removeCallbacks(wlSearchTask);
-                    wlSearchTask = () -> populateWhitelist(box, countBadge);
-                    ui.postDelayed(wlSearchTask, 180);
+                    populateWhitelist(box, countBadge);
                 }));
         page.addView(filterHolder);
         renderRef[0].run();
@@ -1661,10 +1706,11 @@ public class MainActivity extends Activity {
         final LinearLayout taskListBox = Ui.col(this);
         page.addView(searchField("Cari aplikasi…", taskSearch, q -> {
             taskSearch = q;
+            taskShown = 60;
             populateTaskList(taskListBox);
         }));
         page.addView(chipRow(new String[]{"Semua", "Non-Sistem", "Sistem", "Whitelist", "Dibekukan"},
-                taskFilter, f -> { taskFilter = f; showTab(TAB_TASK); }));
+                taskFilter, f -> { taskFilter = f; taskShown = 60; showTab(TAB_TASK); }));
 
         if ("Whitelist".equals(taskFilter)) {
             TextView auto = Ui.pillButton(this, "Whitelist Otomatis (Chat, Alarm, Musik)",
@@ -1687,14 +1733,26 @@ public class MainActivity extends Activity {
 
         page.addView(taskListBox);
         populateTaskList(taskListBox);
-        final Runnable[] tick = new Runnable[1];
-        tick[0] = () -> {
-            if (tab != TAB_TASK || taskListBox.getParent() == null) return;
-            reloadApps(false);
-            populateTaskList(taskListBox);
-            ui.postDelayed(tick[0], 3000);
+        // Refresh 4 dtk hanya saat tab Task terlihat & layar menyala; data
+        // dimuat diam-diam lalu daftar saja yang digambar ulang (scroll tetap,
+        // tidak ada rebuild tab + animasi tiap tick seperti dulu).
+        if (taskTick != null) ui.removeCallbacks(taskTick);
+        taskTick = new Runnable() {
+            @Override public void run() {
+                if (tab != TAB_TASK || taskListBox.getParent() == null) return;
+                android.os.PowerManager pm =
+                        (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                if (pm == null || pm.isInteractive()) {
+                    reloadAppsQuiet(() -> {
+                        if (tab == TAB_TASK && taskListBox.getParent() != null) {
+                            populateTaskList(taskListBox);
+                        }
+                    });
+                }
+                ui.postDelayed(this, 4000L);
+            }
         };
-        ui.postDelayed(tick[0], 3000);
+        ui.postDelayed(taskTick, 4000L);
     }
 
     private void populateTaskList(LinearLayout box) {
@@ -1726,11 +1784,17 @@ public class MainActivity extends Activity {
         count.setPadding(Ui.dp(this, 2), 0, 0, Ui.dp(this, 10));
         box.addView(count);
 
-        int cap = Math.min(shown.size(), 120);
+        int cap = Math.min(shown.size(), taskShown);
         for (int i = 0; i < cap; i++) box.addView(taskRow(shown.get(i), wl));
         if (shown.size() > cap) {
-            box.addView(Ui.text(this, "…dan " + (shown.size() - cap) + " lainnya. Pakai pencarian untuk mempersempit.",
-                    12, Ui.SUB, false));
+            TextView more = Ui.pillButton(this,
+                    tr3("Muat lagi (", "Load more (", "Cargar mas (") + (shown.size() - cap) + ")",
+                    Ui.TINT_GREY, Ui.INK, 13f);
+            more.setOnClickListener(v -> {
+                taskShown += 60;
+                populateTaskList(box);
+            });
+            box.addView(more);
         }
         if (shown.isEmpty()) {
             box.addView(emptyState("Tidak ada proses di filter ini.",
@@ -2121,6 +2185,41 @@ public class MainActivity extends Activity {
                 page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
                 buildThemeCard(page);
                 break;
+            case "widget": {
+                page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
+                LinearLayout wc = card(page, 20);
+                wc.addView(Ui.textW(this, tr3("Widget Beranda", "Home Widget", "Widget de inicio"),
+                        16, Ui.INK, 800));
+                TextView wSub = Ui.text(this, tr3(
+                        "Satu gaya banana krem, hitam, dan kuning untuk semua ukuran. Widget 4x2 menampilkan RAM persen besar, RAM terpakai dan bebas, bar progres, status Focus, dan tombol Boost. Widget 2x2 ringkas menampilkan RAM persen dan Boost dengan gaya yang sama persis.",
+                        "One banana cream, black, and yellow style for every size. The 4x2 widget shows a big RAM percent, used and free RAM, a progress bar, Focus status, and a Boost button. The compact 2x2 shows RAM percent and Boost in exactly the same style.",
+                        "Un estilo banana crema, negro y amarillo para todos los tamanos. El widget 4x2 muestra el porcentaje de RAM grande, RAM usada y libre, barra de progreso, estado de Enfoque y boton Boost. El 2x2 compacto muestra el porcentaje y Boost con el mismo estilo exacto."),
+                        12.5f, Ui.SUB, false);
+                wSub.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 10));
+                wc.addView(wSub);
+                wc.addView(Ui.text(this, tr3(
+                        "Cara menambahkan: tekan lama area kosong layar beranda, pilih Widget, cari Ramzy, lalu seret ukuran 4x2 atau 2x2 ke beranda. Di sebagian launcher: tekan lama ikon Ramzy, lalu pilih Widget.",
+                        "How to add: long-press an empty spot on your home screen, choose Widgets, find Ramzy, then drag the 4x2 or 2x2 size onto your home screen. On some launchers: long-press the Ramzy icon, then choose Widgets.",
+                        "Como agregarlo: mantén presionado un espacio vacio de la pantalla de inicio, elige Widgets, busca Ramzy y arrastra el tamano 4x2 o 2x2. En algunos lanzadores: mantén presionado el icono de Ramzy y elige Widgets."),
+                        12.5f, Ui.INK, false));
+                TextView wNote = Ui.text(this, tr3(
+                        "Boost dari widget menghormati whitelist, keyboard, launcher, Shizuku, dan aplikasi yang sedang tampil. Angka RAM bebas yang ditampilkan adalah hasil ukur sebelum dan sesudah, bukan perkiraan. Widget menyegarkan diri tiap 30 menit dan setelah Boost atau Focus berubah, tanpa polling boros baterai. Ketuk badan widget untuk membuka Ramzy.",
+                        "Widget Boost respects your whitelist, keyboard, launcher, Shizuku, and the app on screen. The free RAM number shown is measured before and after, not an estimate. The widget refreshes every 30 minutes and after Boost or Focus changes, with no battery-hungry polling. Tap the widget body to open Ramzy.",
+                        "El Boost del widget respeta tu lista blanca, teclado, lanzador, Shizuku y la app en pantalla. El numero de RAM libre mostrado se mide antes y despues, no es una estimacion. El widget se actualiza cada 30 minutos y tras cambios de Boost o Enfoque, sin sondeo que gaste bateria. Toca el widget para abrir Ramzy."),
+                        12f, Ui.SUB, false);
+                wNote.setPadding(0, Ui.dp(this, 10), 0, 0);
+                wc.addView(wNote);
+                TextView pinBtn = Ui.pillButton(this,
+                        tr3("Tambahkan Widget 4x2", "Add 4x2 Widget", "Agregar widget 4x2"),
+                        Ui.YELLOW, Ui.ON_YELLOW, 13.5f);
+                pinBtn.setGravity(Gravity.CENTER);
+                LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                pinLp.setMargins(0, Ui.dp(this, 14), 0, 0);
+                pinBtn.setOnClickListener(v -> requestPinWidget());
+                wc.addView(pinBtn, pinLp);
+                break;
+            }
             default:
                 page.addView(screenTitle("Pengaturan"));
                 settingsRow(page, Ui.I_SUN, "Tema Tampilan",
@@ -2137,6 +2236,10 @@ public class MainActivity extends Activity {
                             "Todas las apps, elige las seguras"), "whitelist");
                 settingsRow(page, Ui.I_DISPLAY, "DPI & Rasio Layar",
                         "Template iPhone/Android, manual, rekomendasi aman", "dpi");
+                settingsRow(page, Ui.I_GRID, tr3("Widget Beranda", "Home Widget", "Widget de inicio"),
+                        tr3("RAM persen + Boost sekali ketuk, satu gaya banana",
+                            "RAM percent + one-tap Boost, one banana style",
+                            "RAM en porcentaje + Boost de un toque, un estilo banana"), "widget");
 
                 // Kartu Support Kreator / Donasi Saweria dengan logo Saweria
                 LinearLayout donateCard = card(page, 20);
@@ -2193,6 +2296,28 @@ public class MainActivity extends Activity {
                 about.addView(arow);
                 break;
         }
+    }
+
+    /** Minta launcher memasang widget 4x2 (Android 8+ bila launcher mendukung). */
+    private void requestPinWidget() {
+        try {
+            android.appwidget.AppWidgetManager mgr =
+                    android.appwidget.AppWidgetManager.getInstance(this);
+            if (mgr != null && Build.VERSION.SDK_INT >= 26 && mgr.isRequestPinAppWidgetSupported()) {
+                boolean ok = mgr.requestPinAppWidget(
+                        new android.content.ComponentName(this, RamzyWidgetProvider.class), null, null);
+                toast(ok ? tr3("Ikuti petunjuk launcher untuk memasang widget.",
+                                "Follow your launcher prompts to place the widget.",
+                                "Sigue las indicaciones del lanzador para colocar el widget.")
+                        : tr3("Launcher tidak mendukung pasang langsung. Tekan lama layar beranda, pilih Widget, cari Ramzy.",
+                                "Your launcher does not support direct pinning. Long-press your home screen, choose Widgets, find Ramzy.",
+                                "Tu lanzador no admite fijado directo. Mantén presionada la pantalla de inicio, elige Widgets y busca Ramzy."));
+                return;
+            }
+        } catch (Throwable ignored) { }
+        toast(tr3("Tekan lama layar beranda, pilih Widget, cari Ramzy.",
+                "Long-press your home screen, choose Widgets, find Ramzy.",
+                "Mantén presionada la pantalla de inicio, elige Widgets y busca Ramzy."));
     }
 
     private void settingsRow(LinearLayout page, String icon, String title,
@@ -2320,7 +2445,7 @@ public class MainActivity extends Activity {
 
     private String displayVersion() {
         String v = myVersionName();
-        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.16.2" : v;
+        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.17.0" : v;
     }
 
     private void showSplashAndOnboarding(boolean forceOnboarding) {
@@ -2762,15 +2887,18 @@ public class MainActivity extends Activity {
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
     private String changelogNow() {
-        return tr3("- Fitur Bubble Apps dihapus total sesuai masukan pengguna: tidak ada lagi jendela web melayang, Smart Chat WhatsApp, orb, atau akses notifikasi\n"
-                + "- Aplikasi jadi lebih ringan dan fokus ke RAM Manager & Focus Mode\n"
-                + "- Overlay RAM + Ping Focus Mode tetap ada, data & whitelist utuh, install timpa aman",
-                "- Bubble Apps removed entirely based on user feedback: no more floating web windows, WhatsApp Smart Chat, orb, or notification access\n"
-                + "- The app is lighter and back to focusing on RAM Manager & Focus Mode\n"
-                + "- Focus Mode RAM + Ping overlay stays, data & whitelist preserved, installs over safely",
-                "- Apps Burbuja eliminada por completo seg\u00fan comentarios de usuarios: ya no hay ventanas web flotantes, Chat Inteligente de WhatsApp, orbe ni acceso a notificaciones\n"
-                + "- La app es m\u00e1s ligera y vuelve a centrarse en RAM Manager y Modo Enfoque\n"
-                + "- La superposici\u00f3n RAM + Ping del Modo Enfoque sigue, datos y lista blanca intactos, instalaci\u00f3n segura");
+        return tr3("- Widget beranda baru, satu gaya banana krem, hitam, dan kuning: 4x2 dengan RAM persen besar, terpakai dan bebas, bar progres, status Focus, dan tombol Boost nyata; 2x2 ringkas dengan gaya yang sama. Tambahkan lewat tekan lama layar beranda, pilih Widget, cari Ramzy (atau Lainnya, Pengaturan, Widget Beranda)\n"
+                + "- Boost lebih maksimal dan jujur: target terurut RAM terbesar, hanya yang benar-benar berjalan, hog dibatasi standby, yang bandel diverifikasi lalu di-retry sekali, dan angka RAM bebas adalah hasil ukur sebelum dan sesudah, bukan perkiraan\n"
+                + "- Ramzy sendiri lebih ringan dan lancar: polling hanya saat layar terlihat, refresh Task tidak lagi reset scroll, pencarian di-debounce, ikon diperkecil dan cache dibatasi, dumpsys tidak dipanggil berulang\n"
+                + "- Whitelist, keyboard, launcher, Shizuku, dan aplikasi yang sedang tampil tetap tidak pernah disentuh. Data dan whitelist utuh, install timpa aman",
+                "- New home widget in one banana cream, black, and yellow style: 4x2 with big RAM percent, used and free RAM, progress bar, Focus status, and a real Boost button; compact 2x2 in exactly the same style. Add it by long-pressing your home screen, choosing Widgets, and finding Ramzy (or More, Settings, Home Widget)\n"
+                + "- Boost is stronger and honest: targets sorted by biggest RAM, only apps actually running, hogs standby-restricted, stubborn apps verified and retried once, and the free RAM number is measured before and after, not estimated\n"
+                + "- Ramzy itself is lighter and smoother: polling only while visible, Task refresh no longer resets scroll, search is debounced, icons are downsampled with a bounded cache, and dumpsys is not called repeatedly\n"
+                + "- Whitelist, keyboard, launcher, Shizuku, and the app on screen are still never touched. Data and whitelist preserved, installs over safely",
+                "- Nuevo widget de inicio con un estilo banana crema, negro y amarillo: 4x2 con porcentaje de RAM grande, RAM usada y libre, barra de progreso, estado de Enfoque y boton Boost real; 2x2 compacto con el mismo estilo exacto. Agregalo manteniendo presionada la pantalla de inicio, eligiendo Widgets y buscando Ramzy (o Mas, Ajustes, Widget de inicio)\n"
+                + "- Boost mas fuerte y honesto: objetivos ordenados por mayor RAM, solo apps realmente en ejecucion, las mas pesadas restringidas en espera, las rebeldes verificadas y reintentadas una vez, y el numero de RAM libre se mide antes y despues, no se estima\n"
+                + "- Ramzy es mas ligero y fluido: sondeo solo cuando es visible, la actualizacion de Tareas ya no reinicia el desplazamiento, la busqueda tiene espera, los iconos se reducen con cache limitada y dumpsys no se llama repetidamente\n"
+                + "- La lista blanca, el teclado, el lanzador, Shizuku y la app en pantalla nunca se tocan. Datos y lista blanca intactos, instalacion segura");
     }
 
     private volatile boolean updateDownloading = false;

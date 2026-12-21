@@ -1,0 +1,1 @@
+Pemaksimalan RAM: satu mesin Boost di semua jalur dengan angka bebas terukur jujur, batch lebih pintar dan retry, aman whitelist. Polling lebih ringan dan scroll diperbaiki. Widget beranda baru 4x2 dan 2x2 satu style banana, Boost langsung dari widget.

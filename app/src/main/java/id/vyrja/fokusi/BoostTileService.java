@@ -49,38 +49,19 @@ public class BoostTileService extends TileService {
             t.updateTile();
         }
         WORKER.execute(() -> {
-            int killed = 0;
-            long freedKb = 0;
-            Ram before = Ram.read(this);
+            // Mesin yang sama dengan Dashboard/widget: perlindungan penuh,
+            // target terurut RAM terbesar, angka bebas terukur availMem.
+            BoostEngine.Result res = null;
             try {
-                List<Apps.App> apps = Apps.loadAllCached(this, false);
-                boolean haveRam = Apps.fillRam(this, apps);
-                String fg = Apps.foregroundPkg(this);
-                Set<String> keep = Apps.protectedPkgs(this, prefs, fg);
-                if (fg != null) keep.add(fg);
-
-                List<String> targets = new ArrayList<>();
-                for (Apps.App a : apps) {
-                    if (a.system || keep.contains(a.pkg)) continue;
-                    if (haveRam && (!a.running || a.ramKb < prefs.boostThresholdKb())) continue;
-                    targets.add(a.pkg);
-                    if (a.ramKb > 0) freedKb += a.ramKb;
-                }
-                if (!targets.isEmpty()) {
-                    killed = Priv.forceStop(this, targets);
-                    if (prefs.boostProfile() == 2) Priv.restrictStandby(this, targets);
-                }
-                Priv.trimCaches(this);
-                prefs.addStats(killed, freedKb);
-                prefs.setLastBoostAt(System.currentTimeMillis());
+                res = BoostEngine.run(this, prefs, null, prefs.coolMode(),
+                        prefs.boostThresholdKb(), true);
             } catch (Throwable ignored) { }
-
-            final Ram after = Ram.read(this);
-            final String log = "Quick Tile: " + killed
-                    + Ui.tr3(prefs, " app", " apps", " apps")
-                    + (freedKb > 0 ? " (~" + Ram.mb(freedKb) + ")" : "")
-                    + (before != null && after != null ? " • " + before.percent + "% -> " + after.percent + "%" : "");
+            final Ram before = res != null ? res.before : null;
+            final Ram after = res != null ? res.after : Ram.read(this);
+            final String log = "Quick Tile: " + (res != null
+                    ? BoostEngine.resultText(prefs, res) : "RAM " + after.percent + "%");
             prefs.setLastLog(log);
+            RamzyWidgetProvider.updateAll(this);
 
             main.post(() -> {
                 BUSY.set(false);

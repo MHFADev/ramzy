@@ -208,25 +208,42 @@ public final class Priv {
 
     public static final class BoostReport {
         public int stopped;
+        public int retried;          // target bandel yang di-retry sekali (terverifikasi pidof)
+        public int restricted;       // target yang di-standby-bucket-kan
+        public int shellCalls;       // jumlah panggilan shell/binder yang dipakai
         public boolean trimmedCaches;
         public boolean killedAll;
         public boolean cooledStandby;
         public boolean droppedKernelCaches;
+        public long beforeAvailBytes;
+        public long afterAvailBytes;
+        /** Selisih availMem terukur (after-before); boleh negatif, jangan dikarang. */
+        public long freedBytes;
         public String modeLabel;
     }
 
     /**
-     * Boost & Pendingin Dual-Engine (100% berjalan di Root, Shizuku/ADB, maupun Non-Root murni):
-     * - Root: force-stop + am kill-all + pm trim-caches + standby rare + drop_caches kernel
-     * - Shizuku / ADB: force-stop + am kill-all + pm trim-caches + idle-maintenance + standby rare & appops
-     * - Non-Root murni: 2-pass killBackgroundProcesses + bersihkan cache internal + GC + Cool Mode
+     * Boost terukur (v4.17.0), urutan pintar dalam sesedikit mungkin panggilan shell:
+     * 1) ukur availMem sebelum;
+     * 2) SATU skrip shell per 40 target: send-trim-memory + force-stop
+     *    (target diasumsikan terurut RAM terbesar dari BoostEngine);
+     * 3) satu skrip penutup: kill-all + trim-caches + idle-maintenance +
+     *    standby-bucket untuk hog teratas (rare; restricted + appops bila
+     *    Mode Dingin) + drop_caches khusus root;
+     * 4) verifikasi pidof target: yang masih hidup di-retry SEKALI
+     *    (force-stop + standby restricted) dalam satu skrip;
+     * 5) ukur availMem sesudah -> freedBytes jujur.
+     * Tanpa akses penuh: killBackgroundProcesses HANYA target yang lolos
+     * perlindungan (tidak menyapu proses lain), dua pass.
      */
     public static BoostReport deepBoostAndCool(Context ctx, List<String> targets, boolean coolMode) {
         BoostReport rep = new BoostReport();
+        rep.beforeAvailBytes = Ram.read(ctx).availBytes;
         List<String> safe = new ArrayList<>();
         if (targets != null) {
             for (String p : targets) {
-                if (p != null && SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)) {
+                if (p != null && SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)
+                        && !safe.contains(p)) {
                     safe.add(p);
                 }
             }
@@ -234,9 +251,8 @@ public final class Priv {
         if (fullControl(ctx)) {
             rep.modeLabel = hasRoot() ? "Root" : "Shizuku / ADB";
             int stoppedCount = 0;
-            // Batch per 18 aplikasi agar cepat & tidak pernah timeout di HP dengan banyak aplikasi.
-            for (int i = 0; i < safe.size(); i += 18) {
-                int end = Math.min(safe.size(), i + 18);
+            for (int i = 0; i < safe.size(); i += 40) {
+                int end = Math.min(safe.size(), i + 40);
                 StringBuilder batch = new StringBuilder();
                 for (int j = i; j < end; j++) {
                     String p = safe.get(j);
@@ -244,7 +260,8 @@ public final class Priv {
                     batch.append("am force-stop --user 0 ").append(p).append(" 2>/dev/null; ");
                 }
                 batch.append("echo RAMZY_BATCH_OK");
-                String bout = shell(ctx, batch.toString(), 12);
+                rep.shellCalls++;
+                String bout = shell(ctx, batch.toString(), 15);
                 if (bout != null && bout.contains("RAMZY_BATCH_OK")) {
                     stoppedCount += (end - i);
                 }
@@ -253,13 +270,21 @@ public final class Priv {
             post.append("am kill-all 2>/dev/null; ");
             post.append("pm trim-caches 4096M 2>/dev/null; ");
             post.append("cmd activity idle-maintenance 2>/dev/null; ");
-            if (coolMode) {
-                int cap = 0;
-                for (String p : safe) {
-                    post.append("am set-standby-bucket ").append(p).append(" rare 2>/dev/null; ");
-                    post.append("cmd appops set ").append(p).append(" RUN_IN_BACKGROUND ignore 2>/dev/null; ");
-                    if (++cap >= 25) break;
+            // Hog teratas (urutan RAM terbesar) dibatasi bangun di background.
+            int hogCap = coolMode ? 25 : 15;
+            int hogs = 0;
+            for (String p : safe) {
+                if (hogs >= hogCap) break;
+                post.append("am set-standby-bucket ").append(p)
+                        .append(coolMode ? " restricted" : " rare").append(" 2>/dev/null; ");
+                if (coolMode) {
+                    post.append("cmd appops set ").append(p)
+                            .append(" RUN_IN_BACKGROUND ignore 2>/dev/null; ");
                 }
+                hogs++;
+            }
+            rep.restricted = hogs;
+            if (coolMode) {
                 post.append("cmd power set-adaptive-power-saver-enabled true 2>/dev/null; ");
                 post.append("cmd deviceidle step 2>/dev/null; ");
             }
@@ -267,39 +292,33 @@ public final class Priv {
                 post.append("sync; echo 3 > /proc/sys/vm/drop_caches 2>/dev/null && echo RAMZY_DROPPED; ");
             }
             post.append("echo RAMZY_BOOST_OK");
+            rep.shellCalls++;
             String out = shell(ctx, post.toString(), 20);
-            if (stoppedCount > 0 || (out != null && out.contains("RAMZY_BOOST_OK"))) {
-                rep.stopped = stoppedCount > 0 ? stoppedCount : safe.size();
-                rep.trimmedCaches = true;
-                rep.killedAll = true;
-                rep.cooledStandby = coolMode;
+            boolean ok = out != null && out.contains("RAMZY_BOOST_OK");
+            if (stoppedCount > 0 || ok) {
+                rep.stopped = stoppedCount;
+                rep.trimmedCaches = ok;
+                rep.killedAll = ok;
+                rep.cooledStandby = hogs > 0;
                 rep.droppedKernelCaches = out != null && out.contains("RAMZY_DROPPED");
+                rep.retried = retryStubbornOnce(ctx, safe, rep);
+                finishMeasure(ctx, rep);
                 return rep;
             }
         }
 
-        // Fallback Non-Root murni (tetap bekerja tanpa Shizuku & tanpa Root)
+        // Fallback Non-Root: HANYA target terpilih (whitelist/keyboard/launcher/
+        // foreground sudah disaring pemanggil). Versi lama menyapu semua proses
+        // latar tanpa cek whitelist — itu dicabut.
         rep.modeLabel = "Non-Root";
         ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
         if (am != null) {
             for (String p : safe) {
                 try { am.killBackgroundProcesses(p); } catch (Exception ignored) {}
             }
-            try {
-                List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
-                if (procs != null) {
-                    for (ActivityManager.RunningAppProcessInfo pi : procs) {
-                        if (pi.importance > ActivityManager.RunningAppProcessInfo.IMPORTANCE_VISIBLE && pi.pkgList != null) {
-                            for (String pkg : pi.pkgList) {
-                                if (!isProtectedPkg(ctx, pkg)) {
-                                    try { am.killBackgroundProcesses(pkg); } catch (Exception ignored) {}
-                                }
-                            }
-                        }
-                    }
-                }
-            } catch (Exception ignored) {}
-            try { Thread.sleep(250); } catch (InterruptedException ignored) {}
+            try { Thread.sleep(250); } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
             for (String p : safe) {
                 try { am.killBackgroundProcesses(p); } catch (Exception ignored) {}
             }
@@ -310,12 +329,58 @@ public final class Priv {
             if (ctx.getExternalCacheDir() != null) Tools.deleteRec(ctx.getExternalCacheDir());
             rep.trimmedCaches = true;
         } catch (Exception ignored) {}
-        try {
-            System.gc();
-            Runtime.getRuntime().runFinalization();
-        } catch (Exception ignored) {}
-        rep.cooledStandby = coolMode;
+        rep.cooledStandby = false;
+        finishMeasure(ctx, rep);
         return rep;
+    }
+
+    /** Tunggu sebentar lalu ukur availMem sesudah; freedBytes = selisih nyata. */
+    private static void finishMeasure(Context ctx, BoostReport rep) {
+        try { Thread.sleep(500); } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        rep.afterAvailBytes = Ram.read(ctx).availBytes;
+        rep.freedBytes = rep.afterAvailBytes - rep.beforeAvailBytes;
+    }
+
+    /**
+     * Verifikasi target benar-benar mati (pidof dalam satu skrip); yang masih
+     * hidup (dinyalakan ulang push service dll) di-force-stop + standby
+     * restricted SEKALI lagi. @return jumlah yang di-retry.
+     */
+    private static int retryStubbornOnce(Context ctx, List<String> safe, BoostReport rep) {
+        if (safe.isEmpty()) return 0;
+        try { Thread.sleep(350); } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        StringBuilder check = new StringBuilder();
+        int cap = Math.min(safe.size(), 60);
+        for (int i = 0; i < cap; i++) {
+            String p = safe.get(i);
+            check.append("pidof ").append(p).append(" >/dev/null 2>&1 && echo STUB:").append(p).append("; ");
+        }
+        check.append("echo RAMZY_CHECK_OK");
+        rep.shellCalls++;
+        String out = shell(ctx, check.toString(), 12);
+        if (out == null || !out.contains("RAMZY_CHECK_OK")) return 0;
+        List<String> stubborn = new ArrayList<>();
+        for (String line : out.split("\n")) {
+            String t = line.trim();
+            if (t.startsWith("STUB:")) {
+                String p = t.substring(5);
+                if (SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)) stubborn.add(p);
+            }
+        }
+        if (stubborn.isEmpty()) return 0;
+        StringBuilder retry = new StringBuilder();
+        for (String p : stubborn) {
+            retry.append("am force-stop --user 0 ").append(p).append(" 2>/dev/null; ");
+            retry.append("cmd activity set-standby-bucket ").append(p).append(" restricted 2>/dev/null; ");
+        }
+        retry.append("echo RAMZY_RETRY_OK");
+        rep.shellCalls++;
+        shell(ctx, retry.toString(), 15);
+        return stubborn.size();
     }
 
     // ---------- End Task ----------
@@ -345,8 +410,8 @@ public final class Priv {
 
         if (fullControl(ctx)) {
             int done = 0;
-            for (int i = 0; i < safe.size(); i += 18) {
-                int end = Math.min(safe.size(), i + 18);
+            for (int i = 0; i < safe.size(); i += 40) {
+                int end = Math.min(safe.size(), i + 40);
                 StringBuilder cmd = new StringBuilder();
                 for (int j = i; j < end; j++) {
                     String p = safe.get(j);
@@ -390,9 +455,12 @@ public final class Priv {
     public static void restrictStandby(Context ctx, List<String> pkgs) {
         if (!fullControl(ctx) || pkgs == null || pkgs.isEmpty()) return;
         StringBuilder cmd = new StringBuilder();
+        int n = 0;
         for (String pkg : pkgs) {
+            if (n >= 40) break;
             if (pkg != null && SAFE_PKG.matcher(pkg).matches() && !isProtectedPkg(ctx, pkg)) {
                 cmd.append("cmd activity set-standby-bucket ").append(pkg).append(" restricted; ");
+                n++;
             }
         }
         if (cmd.length() > 0) shell(ctx, cmd.toString(), 30);

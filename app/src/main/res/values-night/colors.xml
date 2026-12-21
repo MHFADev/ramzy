@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Widget Ramzy mode gelap: hitam logo, teks krem, aksen kuning tetap. -->
+    <color name="widget_bg_color">#14130F</color>
+    <color name="widget_ink">#FFF8E1</color>
+    <color name="widget_sub">#C9BFA3</color>
+    <color name="widget_stroke">#3A3524</color>
+    <color name="widget_track">#2E2A1F</color>
+</resources>

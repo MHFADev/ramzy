@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_label">Ramzy RAM y Boost</string>
+    <string name="widget_description">Porcentaje de RAM, estado de Enfoque y boton Boost de un toque en tu pantalla de inicio.</string>
+    <string name="widget_compact_label">Ramzy RAM compacto</string>
+    <string name="widget_compact_description">Porcentaje de RAM y boton Boost compactos en tu pantalla de inicio.</string>
+    <string name="widget_boost">Boost</string>
+    <string name="widget_ram_used">RAM usada</string>
+    <string name="widget_focus_off">Enfoque apagado</string>
+</resources>
