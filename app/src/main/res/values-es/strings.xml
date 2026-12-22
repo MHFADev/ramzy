@@ -7,4 +7,7 @@
     <string name="widget_boost">Boost</string>
     <string name="widget_ram_used">RAM usada</string>
     <string name="widget_focus_off">Enfoque apagado</string>
+    <string name="shortcut_boost">Boost ahora</string>
+    <string name="shortcut_focus">Sesion de enfoque</string>
+    <string name="shortcut_task">Tareas</string>
 </resources>

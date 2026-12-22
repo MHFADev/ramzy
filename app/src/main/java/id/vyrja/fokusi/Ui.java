@@ -88,7 +88,7 @@ public final class Ui {
             HAIRLINE = Color.parseColor("#EFE7D0");
             INK = Color.parseColor("#111111");
             SUB = Color.parseColor("#5F5748");
-            FAINT = Color.parseColor("#9C9380");
+            FAINT = Color.parseColor("#6E6450");
             TINT_GREY = Color.parseColor("#F1EAD8");
             TINT_LAV = Color.parseColor("#FFE9A8");
             TINT_MINT = Color.parseColor("#ECFDF5");
@@ -97,13 +97,13 @@ public final class Ui {
             TINT_ROSE = Color.parseColor("#FEF2F2");
             TINT_CREAM = Color.parseColor("#FFF3C4");
             INDIGO_DEEP = Color.parseColor("#92400E");
-            AMBER = Color.parseColor("#D97706");
-            GREEN = Color.parseColor("#059669");
-            RED = Color.parseColor("#DC2626");
+            AMBER = Color.parseColor("#B45309");
+            GREEN = Color.parseColor("#047857");
+            RED = Color.parseColor("#B91C1C");
             DARK_SUB = Color.parseColor("#D2C9B3");
             DARK_PILL = Color.parseColor("#1E1C16");
             DARK_PILL_ALT = Color.parseColor("#2B2820");
-            NAV_IDLE = Color.parseColor("#A69E8B");
+            NAV_IDLE = Color.parseColor("#6E6450");
         } else {
             BG = Color.parseColor("#0D0D0D");
             CARD = Color.parseColor("#1C1A15");
@@ -112,7 +112,7 @@ public final class Ui {
             HAIRLINE = Color.parseColor("#2E2A1F");
             INK = Color.parseColor("#FFF8E1");
             SUB = Color.parseColor("#C9BFA3");
-            FAINT = Color.parseColor("#8A8069");
+            FAINT = Color.parseColor("#A79B7E");
             TINT_GREY = Color.parseColor("#2A271E");
             TINT_LAV = Color.parseColor("#3A2F10");
             TINT_MINT = Color.parseColor("#0E2A1E");
@@ -513,6 +513,8 @@ public final class Ui {
             TINT_SKY = blendColors(CARD, YELLOW, 0.12f);
         }
 
+        // Nav pill selalu gelap: label idle wajib terang (kontras AA).
+        NAV_IDLE = DARK_SUB;
         ON_YELLOW = isLightColor(YELLOW) ? BLACK : Color.WHITE;
         // Pada kartu gelap (DARK_CARD), pastikan teks aksen selalu terang & terbaca.
         ACCENT_ON_DARK = (THEME_ID == 5) ? Color.parseColor("#F3F4F6") : YELLOW;
@@ -770,7 +772,13 @@ public final class Ui {
     /**
      * Kartu utama: Optical Liquid Glass sekelas iPhone atau Flat Bento bersih.
      */
+    /** Radius kartu tunggal 20dp (mobile-ui-rapi); nilai >= 100 = pill. */
+    private static float cardRadius(float radiusDp) {
+        return radiusDp >= 100 ? radiusDp : 20f;
+    }
+
     public static Drawable card(Context c, float radiusDp) {
+        radiusDp = cardRadius(radiusDp);
         if (GLASS_STYLE) return glassSurface(c, radiusDp, CARD, DARK, false);
         GradientDrawable face = rounded(CARD, radiusDp, c);
         face.setStroke(Math.max(1, dp(c, 1f)), HAIRLINE);
@@ -779,6 +787,7 @@ public final class Ui {
 
     /** Kartu aksen gelap kontras tinggi. */
     public static Drawable darkCard(Context c, float radiusDp) {
+        radiusDp = cardRadius(radiusDp);
         if (GLASS_STYLE) return glassSurface(c, radiusDp, DARK_CARD, true, true);
         GradientDrawable d = rounded(DARK_CARD, radiusDp, c);
         d.setStroke(Math.max(1, dp(c, 1f)), DARK ? BORDER : Color.argb(30, 255, 255, 255));
@@ -787,6 +796,7 @@ public final class Ui {
 
     /** Kartu berwarna lembut (tint) solid bersih. */
     public static Drawable tintedCard(int color, float radiusDp, Context c) {
+        radiusDp = cardRadius(radiusDp);
         if (GLASS_STYLE) return glassSurface(c, radiusDp, color, DARK, false);
         GradientDrawable d = rounded(color, radiusDp, c);
         d.setStroke(Math.max(1, dp(c, 1f)), withAlpha(HAIRLINE, 180));
@@ -931,10 +941,20 @@ public final class Ui {
         return textW(c, s, sp, color, bold ? 700 : 500);
     }
 
+    /** Skala teks mobile-ui-rapi: 12.5 caption, 14 isi, 16 item, 18 seksi, 28 judul. */
+    public static float snapText(float sp) {
+        if (sp >= 28f) return sp;
+        if (sp >= 21f) return 28f;
+        if (sp >= 17f) return 18f;
+        if (sp >= 15f) return 16f;
+        if (sp >= 13.5f) return 14f;
+        return 12.5f;
+    }
+
     public static TextView textW(Context c, String s, float sp, int color, int weight) {
         TextView t = new TextView(c);
         t.setText(s);
-        t.setTextSize(sp * SCALE);
+        t.setTextSize(snapText(sp) * SCALE);
         t.setTextColor(color);
         t.setTypeface(font(c, weight));
         t.setFontFeatureSettings("tnum");
@@ -964,17 +984,27 @@ public final class Ui {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
     }
 
+    /** Snap spacing ke skala 4/8/12/16/24/32 (mobile-ui-rapi §3). */
+    public static int snapSpace(int v) {
+        if (v <= 0) return 0;
+        int[] scale = {4, 8, 12, 16, 24, 32, 48, 64, 96, 108};
+        int best = scale[0];
+        for (int x : scale) if (Math.abs(x - v) <= Math.abs(best - v)) best = x;
+        return best;
+    }
+
     public static void margins(View v, Context c, int l, int t, int r, int b) {
         ViewGroup.LayoutParams p = v.getLayoutParams();
         if (p instanceof ViewGroup.MarginLayoutParams) {
-            ((ViewGroup.MarginLayoutParams) p).setMargins(dp(c, l), dp(c, t), dp(c, r), dp(c, b));
+            ((ViewGroup.MarginLayoutParams) p).setMargins(dp(c, snapSpace(l)),
+                    dp(c, snapSpace(t)), dp(c, snapSpace(r)), dp(c, snapSpace(b)));
             v.setLayoutParams(p);
         }
     }
 
     public static View spacer(Context c, int hDp) {
         View v = new View(c);
-        v.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, hDp)));
+        v.setLayoutParams(lp(ViewGroup.LayoutParams.MATCH_PARENT, dp(c, snapSpace(hDp))));
         return v;
     }
 
@@ -984,7 +1014,7 @@ public final class Ui {
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setBackground(rounded(bg, 999, c));
-        t.setPadding(dp(c, 10), dp(c, 4), dp(c, 10), dp(c, 4));
+        t.setPadding(dp(c, 12), dp(c, 4), dp(c, 12), dp(c, 4));
         return t;
     }
 
@@ -999,7 +1029,8 @@ public final class Ui {
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setGravity(Gravity.CENTER);
         t.setBackground(rounded(bg, 999, c));
-        t.setPadding(dp(c, 16), dp(c, 10), dp(c, 16), dp(c, 10));
+        t.setPadding(dp(c, 16), dp(c, 12), dp(c, 16), dp(c, 12));
+        t.setMinHeight(dp(c, 48));
         t.setClickable(true);
         touchScale(t);
         return t;
@@ -1010,10 +1041,9 @@ public final class Ui {
         t.setSingleLine(true);
         t.setEllipsize(TextUtils.TruncateAt.END);
         t.setGravity(Gravity.CENTER);
-        int endCol = THEME_ID == 0 ? CORAL : withAlpha(YELLOW, 225);
-        GradientDrawable g = gradient(c, new int[]{YELLOW, endCol}, 999);
-        t.setBackground(g);
-        t.setPadding(dp(c, 20), dp(c, 14), dp(c, 20), dp(c, 14));
+        t.setBackground(rounded(YELLOW, 999, c));
+        t.setPadding(dp(c, 24), dp(c, 12), dp(c, 24), dp(c, 12));
+        t.setMinHeight(dp(c, 52));
         t.setClickable(true);
         touchScale(t);
         return t;
@@ -1689,7 +1719,7 @@ public final class Ui {
             super(c);
             on = initial;
             pos = initial ? 1f : 0f;
-            setLayoutParams(lp(dp(c, 52), dp(c, 30)));
+            setLayoutParams(lp(dp(c, 56), dp(c, 48))); // target sentuh >= 48dp
             setClickable(true);
             setOnClickListener(v -> {
                 setOn(!on);
@@ -1716,7 +1746,13 @@ public final class Ui {
         }
 
         @Override protected void onDraw(Canvas canvas) {
-            float w = getWidth(), h = getHeight(), r = h / 2f;
+            // Track 32dp di tengah target sentuh 48dp (mobile-ui-rapi).
+            // save/restore WAJIB berpasangan di method yang sama: restore
+            // tanpa save = IllegalStateException saat draw (crash v4.19.0).
+            float trackH = Math.min(getHeight(), dp(getContext(), 32));
+            canvas.save();
+            canvas.translate(0, (getHeight() - trackH) / 2f);
+            float w = getWidth(), h = trackH, r = h / 2f;
             int offBg = DARK ? TINT_GREY : HAIRLINE;
             paint.setShader(null);
             paint.setColor(blendColors(offBg, YELLOW, pos));
@@ -1736,6 +1772,7 @@ public final class Ui {
             paint.setColor(pos > 0.5f ? ON_YELLOW : Color.WHITE);
             canvas.drawRoundRect(new RectF(cx - halfW, r - thumbR, cx + halfW, r + thumbR),
                     thumbR, thumbR, paint);
+            canvas.restore();
         }
     }
 

@@ -20,6 +20,12 @@ public class BootReceiver extends BroadcastReceiver {
             return;
         }
         Prefs prefs = new Prefs(ctx);
+        // Jadwal + sesi + profil selalu dipulihkan setelah restart.
+        Sched.scheduleAll(ctx);
+        Profiles.restoreAll(ctx);
+        if (Sched.sessionActive(prefs)) {
+            try { FocusService.start(ctx, null); } catch (Throwable ignored) { }
+        }
         if (!prefs.bootOptimize() && !prefs.focusServiceOn()) return;
         // Shizuku tidak ikut menyala setelah restart; tandai pending agar
         // optimasi penuh dijalankan begitu Shizuku/root siap.

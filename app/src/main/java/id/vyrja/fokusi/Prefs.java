@@ -9,6 +9,14 @@ import java.util.Set;
 /** Penyimpanan lokal ringan: daftar fokus, whitelist, toggle, log terakhir. */
 public final class Prefs {
     public boolean get(String key, boolean def) { return sp.getBoolean(key, def); }
+    public int getInt(String key, int def) { return sp.getInt(key, def); }
+    public void setInt(String key, int v) { sp.edit().putInt(key, v).apply(); }
+    public long getLong(String key, long def) { return sp.getLong(key, def); }
+    public void setLong(String key, long v) { sp.edit().putLong(key, v).apply(); }
+    public float getFloat(String key, float def) { return sp.getFloat(key, def); }
+    public void setFloat(String key, float v) { sp.edit().putFloat(key, v).apply(); }
+    public void remove(String key) { sp.edit().remove(key).apply(); }
+    public java.util.Map<String, ?> all() { return sp.getAll(); }
     public String getStr(String key, String def) { return sp.getString(key, def); }
     public void setStr(String key, String v) { sp.edit().putString(key, v).apply(); }
     private final SharedPreferences sp;

@@ -1,7 +1,6 @@
 package id.vyrja.fokusi;
 
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -47,26 +46,26 @@ import rikka.shizuku.Shizuku;
  * UI Playful Bento (Design.md), digambar vektor, tanpa WebView.
  */
 public class MainActivity extends Activity {
-    private static final int TAB_DASH = 0, TAB_TASK = 1, TAB_FOCUS = 2, TAB_MORE = 4;
+    static final int TAB_DASH = 0, TAB_TASK = 1, TAB_FOCUS = 2, TAB_MORE = 4;
     private static final int REQ_SHIZUKU = 1001;
     private static final int REQ_NOTIF = 1002;
 
-    private Prefs prefs;
-    private final ExecutorService bg = Executors.newSingleThreadExecutor();
+    Prefs prefs;
+    final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final ExecutorService iconExec = Executors.newFixedThreadPool(3);
-    private final Handler ui = new Handler(Looper.getMainLooper());
+    final Handler ui = new Handler(Looper.getMainLooper());
 
     private FrameLayout rootStack;
     private Ui.AmbientBgView ambientBg;
     private FrameLayout splashOverlay;
     private FrameLayout content;
     private Ui.LiquidNavBar navBar;
-    private int tab = TAB_DASH;
+    int tab = TAB_DASH;
     private int onboardStep = 0;
     private long lastUpdateCheckMs = 0;
 
-    private List<Apps.App> apps = new ArrayList<>();
-    private boolean appsLoaded = false;
+    List<Apps.App> apps = new ArrayList<>();
+    boolean appsLoaded = false;
     private boolean ramKnown = false;
     private boolean scanned = false;
     private final List<Float> ramHistory = new ArrayList<>();
@@ -75,7 +74,9 @@ public class MainActivity extends Activity {
     private String focusFilter = "Game";
     private String focusSearch = "";
     private String taskSearch = "";
-    private boolean focusSettingsOpen = false;
+    private boolean focusMainOpen = true;
+    private boolean focusSessionOpen = false;
+    private boolean focusListOpen = true;
     private int focusPageCap = 60;
     private TextView heroMemUsed, heroMemCache, heroMemFree;
 
@@ -107,12 +108,19 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         prefs = new Prefs(this);
+        CrashLog.install(this);
+        try { Sched.scheduleAll(this); } catch (Throwable ignored) { }
         applyThemeChoice();
         buildScaffold();
         showTab(TAB_DASH);
         handleOpenIntent(getIntent());
-        ui.postDelayed(() -> { cleanupStaleUpdateApks(); showWhatsNewIfUpdated(); checkForUpdate(false); }, 900);
-        showSplashAndOnboarding(false);
+        ui.postDelayed(() -> {
+            try { cleanupStaleUpdateApks(); } catch (Throwable ignored) { }
+            try { showWhatsNewIfUpdated(); } catch (Throwable ignored) { }
+            try { checkForUpdate(false); } catch (Throwable ignored) { }
+            try { showCrashNoticeIfAny(); } catch (Throwable ignored) { }
+        }, 900);
+        try { showSplashAndOnboarding(false); } catch (Throwable ignored) { }
 
         // Listener izin Shizuku
         try {
@@ -137,6 +145,7 @@ public class MainActivity extends Activity {
             if (sp != null && !prefs.whitelist().contains(sp)) prefs.toggleWhitelist(sp);
         } catch (Throwable ignored) { }
         reloadApps();
+        bg.execute(() -> { try { History.sample(this); } catch (Throwable ignored) { } });
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -147,6 +156,20 @@ public class MainActivity extends Activity {
 
     private void handleOpenIntent(Intent intent) {
         if (intent == null) return;
+        String shortcut = intent.getStringExtra("shortcut");
+        if (shortcut != null) {
+            intent.removeExtra("shortcut");
+            if ("boost".equals(shortcut)) {
+                showTab(TAB_DASH);
+                ui.postDelayed(() -> doBoost(null), 350);
+            } else if ("focus".equals(shortcut)) {
+                focusSessionOpen = true;
+                showTab(TAB_FOCUS);
+            } else if ("task".equals(shortcut)) {
+                showTab(TAB_TASK);
+            }
+            return;
+        }
         String openPage = intent.getStringExtra("open_page");
         if ("whitelist".equals(openPage)) {
             intent.removeExtra("open_page");
@@ -160,7 +183,7 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         syncFocusStatus();
-        RamzyWidgetProvider.updateAll(this);
+        try { RamzyWidgetProvider.updateAll(this); } catch (Throwable ignored) { }
         // Cek update realtime: tiap aplikasi kembali ke depan (maks 1x/menit)
         long nowMs = System.currentTimeMillis();
         if (nowMs - lastUpdateCheckMs > 60_000) {
@@ -252,13 +275,13 @@ public class MainActivity extends Activity {
 
     /** Skeleton loading saat menerapkan perubahan (tema/gaya/ukuran),
      *  bukan balik ke intro. */
-    private void showSkeletonThen(Runnable after) {
+    void showSkeletonThen(Runnable after) {
         if (rootStack == null) { after.run(); return; }
         FrameLayout sk = new FrameLayout(this);
         sk.setBackgroundColor(Ui.BG);
         sk.setClickable(true);
         LinearLayout col = Ui.col(this);
-        col.setPadding(Ui.dp(this, 20), Ui.dp(this, 48), Ui.dp(this, 20), Ui.dp(this, 20));
+        col.setPadding(Ui.dp(this, 24), Ui.dp(this, 48), Ui.dp(this, 24), Ui.dp(this, 24));
         int[] heights = {28, 120, 64, 64, 96, 48};
         for (int h : heights) {
             View bar = new View(this);
@@ -358,12 +381,12 @@ public class MainActivity extends Activity {
         // Header bersih & ringkas: maskot + nama + badge mode + tombol segarkan
         LinearLayout header = Ui.row(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 10));
+        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 8));
         header.addView(mascotView(40, 12));
         LinearLayout titleCol = Ui.col(this);
         titleCol.setPadding(Ui.dp(this, 12), 0, 0, 0);
         titleCol.addView(Ui.textW(this, "Ramzy", 19, Ui.INK, 800));
-        titleCol.addView(Ui.text(this, Lang.tr(prefs, "v" + displayVersion() + " • " + Priv.modeLabel(this)), 11.5f, Ui.SUB, false));
+        titleCol.addView(Ui.text(this, "v" + displayVersion(), 12.5f, Ui.SUB, false));
         header.addView(titleCol, Ui.lpWeight(1));
         TextView modePill = Ui.badge(this,
                 Priv.fullControl(this)
@@ -372,11 +395,18 @@ public class MainActivity extends Activity {
                 Priv.fullControl(this) ? Ui.TINT_MINT : Ui.TINT_CREAM,
                 Priv.fullControl(this) ? Ui.GREEN : Ui.INDIGO_DEEP);
         Ui.margins(modePill, this, 0, 0, 8, 0);
+        if (!Priv.fullControl(this)) {
+            modePill.setClickable(true);
+            modePill.setMinHeight(Ui.dp(this, 48));
+            modePill.setGravity(Gravity.CENTER);
+            Ui.touchScale(modePill);
+            modePill.setOnClickListener(v -> onShizukuButton());
+        }
         header.addView(modePill);
         LinearLayout reloadWrap = Ui.col(this);
         reloadWrap.setGravity(Gravity.CENTER);
         reloadWrap.setBackground(Ui.glassChip(this, false, 999));
-        reloadWrap.setLayoutParams(Ui.lp(Ui.dp(this, 42), Ui.dp(this, 42)));
+        reloadWrap.setLayoutParams(Ui.lp(Ui.dp(this, 48), Ui.dp(this, 48)));
         reloadWrap.setContentDescription("Muat ulang data");
         reloadWrap.setClickable(true);
         reloadWrap.setFocusable(true);
@@ -404,7 +434,7 @@ public class MainActivity extends Activity {
         };
         final int[] tabIds = {TAB_DASH, TAB_TASK, TAB_FOCUS, TAB_MORE};
         LinearLayout navWrap = Ui.col(this);
-        navWrap.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 14), Ui.dp(this, 12));
+        navWrap.setPadding(Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 12));
         navWrap.setClipToPadding(false);
         navBar = new Ui.LiquidNavBar(
                 this,
@@ -445,7 +475,7 @@ public class MainActivity extends Activity {
 
     private int lastShownTab = -1;
 
-    private void showTab(int t) {
+    void showTab(int t) {
         boolean tabChanged = t != lastShownTab;
         lastShownTab = t;
         tab = t;
@@ -504,7 +534,7 @@ public class MainActivity extends Activity {
 
     // ================= Helper UI =================
 
-    private LinearLayout card(LinearLayout parent, int radius) {
+    LinearLayout card(LinearLayout parent, int radius) {
         LinearLayout c = Ui.col(this);
         c.setBackground(Ui.card(this, radius));
         Ui.applyGlassShadow(c, 4f, Ui.INK);
@@ -516,34 +546,32 @@ public class MainActivity extends Activity {
         return c;
     }
 
-    private TextView screenTitle(String s) {
-        TextView t = Ui.textW(this, s, 22, Ui.INK, 700);
+    TextView screenTitle(String s) {
+        TextView t = Ui.textW(this, s, 28, Ui.INK, 800);
         t.setSingleLine(true);
-        t.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), 0, Ui.dp(this, 12));
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        t.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 16));
         return t;
     }
 
-    private TextView sectionTitle(String s) {
-        TextView t = Ui.textW(this, s, 15, Ui.INK, 600);
-        t.setPadding(Ui.dp(this, 2), Ui.dp(this, 6), 0, Ui.dp(this, 10));
+    TextView sectionTitle(String s) {
+        TextView t = Ui.textW(this, s, 18, Ui.INK, 700);
+        t.setPadding(0, Ui.dp(this, 16), 0, Ui.dp(this, 12));
         return t;
     }
 
-    private void toast(String s) {
+    void toast(String s) {
         Toast.makeText(this, Lang.tr(prefs, s), Toast.LENGTH_LONG).show();
     }
 
-    private void confirm(String title, String msg, Runnable onYes) {
-        new AlertDialog.Builder(this)
-                .setTitle(Lang.tr(prefs, title))
-                .setMessage(Lang.tr(prefs, msg))
-                .setPositiveButton(tr3("Ya, lanjut", "Continue", "Continuar"), (d, w) -> onYes.run())
-                .setNegativeButton(tr3("Batal", "Cancel", "Cancelar"), null)
-                .show();
+    void confirm(String title, String msg, Runnable onYes) {
+        Dialogs.confirm(this, Lang.tr(prefs, title), Lang.tr(prefs, msg),
+                tr3("Ya, lanjut", "Continue", "Continuar"), onYes,
+                tr3("Batal", "Cancel", "Cancelar"));
     }
 
     /** Maskot Ramzy (gambar pisang) dengan sudut membulat. */
-    private ImageView mascotView(int sizeDp, float radiusDp) {
+    ImageView mascotView(int sizeDp, float radiusDp) {
         ImageView iv = new ImageView(this);
         iv.setLayoutParams(Ui.lp(Ui.dp(this, sizeDp), Ui.dp(this, sizeDp)));
         iv.setImageResource(R.drawable.ramzy_mascot);
@@ -558,16 +586,19 @@ public class MainActivity extends Activity {
         return iv;
     }
 
-    private LinearLayout iconTile(String path, int tint, int fg, int sizeDp) {
+    LinearLayout iconTile(String path, int tint, int fg, int sizeDp) {
+        // Disiplin aksen (antislop): ikon netral token tema; warna hanya
+        // untuk status semantik (bahaya/aman/peringatan).
+        boolean semantic = fg == Ui.RED || fg == Ui.GREEN || fg == Ui.AMBER;
         LinearLayout tile = Ui.col(this);
         tile.setGravity(Gravity.CENTER);
-        tile.setBackground(Ui.rounded(tint, 12, this));
+        tile.setBackground(Ui.rounded(semantic ? tint : Ui.TINT_GREY, 12, this));
         tile.setLayoutParams(Ui.lp(Ui.dp(this, sizeDp), Ui.dp(this, sizeDp)));
-        tile.addView(Ui.icon(this, path, fg, sizeDp - 18));
+        tile.addView(Ui.icon(this, path, semantic ? fg : Ui.INDIGO_DEEP, sizeDp - 18));
         return tile;
     }
 
-    private ImageView appIconView(final Apps.App a, int tint) {
+    ImageView appIconView(final Apps.App a, int tint) {
         final ImageView iv = new ImageView(this);
         iv.setLayoutParams(Ui.lp(Ui.dp(this, 42), Ui.dp(this, 42)));
         iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
@@ -588,7 +619,7 @@ public class MainActivity extends Activity {
                 return iv;
             }
             iv.setBackground(Ui.rounded(tint, 12, this));
-            iv.setPadding(Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2));
+            iv.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
             final android.content.Context appCtx = getApplicationContext();
             iconExec.execute(() -> {
                 try {
@@ -610,7 +641,7 @@ public class MainActivity extends Activity {
         return iv;
     }
 
-    private EditText searchField(String hint, String initial, java.util.function.Consumer<String> onChange) {
+    EditText searchField(String hint, String initial, java.util.function.Consumer<String> onChange) {
         EditText et = new EditText(this);
         et.setHint(hint);
         et.setText(initial);
@@ -620,7 +651,7 @@ public class MainActivity extends Activity {
         et.setHintTextColor(Ui.FAINT);
         et.setSingleLine(true);
         et.setBackground(Ui.card(this, 999));
-        et.setPadding(Ui.dp(this, 18), Ui.dp(this, 12), Ui.dp(this, 18), Ui.dp(this, 12));
+        et.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
         et.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.margins(et, this, 0, 0, 0, 12);
@@ -639,16 +670,15 @@ public class MainActivity extends Activity {
         return et;
     }
 
-    private android.widget.HorizontalScrollView chipRow(String[] labels, String active, java.util.function.Consumer<String> onPick) {
+    android.widget.HorizontalScrollView chipRow(String[] labels, String active, java.util.function.Consumer<String> onPick) {
         LinearLayout row = Ui.row(this);
         row.setPadding(0, 0, 0, Ui.dp(this, 12));
         for (String label : labels) {
             boolean on = label.equals(active);
-            TextView chip = Ui.pillButton(this, label, on ? Ui.DARK_CARD : Ui.TINT_GREY,
-                    on ? Ui.ACCENT_ON_DARK : Ui.SUB, 12.5f);
-            chip.setBackground(Ui.glassChip(this, on, 999));
-            if (Ui.GLASS_STYLE && on) Ui.applyGlassShadow(chip, 4f, Ui.DARK_CARD);
-            chip.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 14), Ui.dp(this, 9));
+            TextView chip = Ui.pillButton(this, label, on ? Ui.YELLOW : Ui.TINT_GREY,
+                    on ? Ui.ON_YELLOW : Ui.INK, 14);
+            if (Ui.GLASS_STYLE && !on) chip.setBackground(Ui.glassChip(this, false, 999));
+            chip.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
             chip.setOnClickListener(v -> onPick.accept(label));
             LinearLayout.LayoutParams lp = Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -657,20 +687,32 @@ public class MainActivity extends Activity {
         }
         android.widget.HorizontalScrollView hsv = new android.widget.HorizontalScrollView(this);
         hsv.setHorizontalScrollBarEnabled(false);
+        hsv.setFadingEdgeLength(Ui.dp(this, 24));
+        hsv.setHorizontalFadingEdgeEnabled(true);
         hsv.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         hsv.addView(row);
         return hsv;
     }
 
-    private LinearLayout toggleRow(String title, String desc, boolean initial,
+    LinearLayout toggleRow(String title, String desc, boolean initial,
                                    Ui.Toggle.Listener listener) {
         LinearLayout row = Ui.row(this);
-        row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Ui.dp(this, 56));
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         LinearLayout col = Ui.col(this);
-        col.addView(Ui.text(this, title, 14, Ui.INK, true));
-        col.addView(Ui.text(this, desc, 12, Ui.SUB, false));
-        row.addView(col, Ui.lpWeight(1));
+        col.addView(Ui.textW(this, title, 16, Ui.INK, 600));
+        if (desc != null && !desc.isEmpty()) {
+            TextView d = Ui.text(this, desc, 13, Ui.SUB, false);
+            d.setMaxLines(2);
+            d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            d.setPadding(0, Ui.dp(this, 4), 0, 0);
+            col.addView(d);
+        }
+        LinearLayout.LayoutParams colLp = Ui.lpWeight(1);
+        colLp.setMargins(0, 0, Ui.dp(this, 16), 0);
+        row.addView(col, colLp);
         Ui.Toggle tg = new Ui.Toggle(this, initial);
         tg.setListener(listener);
         row.addView(tg);
@@ -679,13 +721,13 @@ public class MainActivity extends Activity {
 
     // ================= Data =================
 
-    private void reloadApps() {
+    void reloadApps() {
         reloadApps(false);
     }
 
     private volatile boolean reloadingApps = false;
 
-    private void reloadApps(final boolean forceRefresh) {
+    void reloadApps(final boolean forceRefresh) {
         reloadApps(forceRefresh, true, null);
     }
 
@@ -694,7 +736,7 @@ public class MainActivity extends Activity {
         reloadApps(false, false, afterUi);
     }
 
-    private void reloadApps(final boolean forceRefresh, final boolean rebuildUi,
+    void reloadApps(final boolean forceRefresh, final boolean rebuildUi,
                             final Runnable afterUi) {
         if (reloadingApps && !forceRefresh) {
             if (afterUi != null) ui.post(afterUi);
@@ -740,15 +782,15 @@ public class MainActivity extends Activity {
 
     // ================= Dashboard =================
 
+    // Home (mobile-ui-rapi): tugas = lihat status RAM sekarang + Boost.
+    // Maks 5 blok: banner akses (bila perlu), hero RAM+Boost, status list,
+    // aktivitas RAM, log terakhir. Alat Power pindah ke Lainnya, izin ke
+    // Setup & Izin (tidak diduplikasi di Home).
     private void buildDashboard(LinearLayout page) {
         if (!Priv.fullControl(this)) buildAccessBanner(page);
         buildHeroRam(page);
-        buildBento(page);
-        buildSparkCard(page);
-        buildTopHogsCard(page);
-        buildFocusStatusCard(page);
-        buildPowerCard(page);
-        buildPermissionCard(page);
+        buildHomeStatus(page);
+        buildActivityCard(page);
         String log = prefs.lastLog();
         if (!log.isEmpty()) {
             TextView t = Ui.text(this, "Terakhir: " + log, 12, Ui.SUB, false);
@@ -778,7 +820,7 @@ public class MainActivity extends Activity {
                 Ui.CARD, full ? Ui.GREEN : Ui.AMBER, 44);
     }
 
-    private int widthDp() {
+    int widthDp() {
         return getResources().getConfiguration().screenWidthDp;
     }
 
@@ -787,7 +829,7 @@ public class MainActivity extends Activity {
         boolean full = Priv.fullControl(this);
         LinearLayout banner = Ui.row(this);
         banner.setBackground(Ui.rounded(full ? Ui.TINT_MINT : Ui.TINT_PEACH, 18, this));
-        banner.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        banner.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         banner.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         Ui.margins(banner, this, 0, 0, 0, 12);
@@ -875,34 +917,18 @@ public class MainActivity extends Activity {
 
 
     private void buildHeroRam(LinearLayout page) {
-        LinearLayout hero = card(page, 26);
-        hero.setBackground(Ui.darkCard(this, 26));
-        Ui.applyGlassShadow(hero, 10f, Ui.DARK_CARD);
-        hero.setPadding(Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18));
-        LinearLayout top = Ui.row(this);
-        top.setGravity(Gravity.CENTER_VERTICAL);
-        top.addView(Ui.textW(this, tr3("Penggunaan RAM", "RAM Usage", "Uso de RAM"),
-                13.5f, Ui.DARK_SUB, 600), Ui.lpWeight(1));
-        boolean fullHero = Priv.fullControl(this);
-        TextView heroMode = Ui.badge(this,
-                fullHero ? tr3("Kontrol Penuh", "Full Control", "Control Total")
-                         : tr3("Sambungkan Shizuku", "Connect Shizuku", "Conectar Shizuku"),
-                fullHero ? Ui.TINT_MINT : Ui.YELLOW,
-                fullHero ? Ui.GREEN : Ui.ON_YELLOW);
-        if (!fullHero) {
-            heroMode.setClickable(true);
-            Ui.touchScale(heroMode);
-            heroMode.setOnClickListener(v -> onShizukuButton());
-        }
-        top.addView(heroMode);
-        hero.addView(top);
+        LinearLayout hero = card(page, 20);
+        hero.setBackground(Ui.darkCard(this, 20));
+        hero.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
+        hero.addView(Ui.textW(this, tr3("Penggunaan RAM", "RAM Usage", "Uso de RAM"),
+                14, Ui.DARK_SUB, 600));
 
         LinearLayout mid = Ui.row(this);
         mid.setGravity(Gravity.CENTER_VERTICAL);
-        mid.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        mid.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
         heroRing = new Ui.RingView(this);
         LinearLayout.LayoutParams ringLp = Ui.lp(Ui.dp(this, 68), Ui.dp(this, 68));
-        ringLp.setMargins(0, 0, Ui.dp(this, 14), 0);
+        ringLp.setMargins(0, 0, Ui.dp(this, 16), 0);
         mid.addView(heroRing, ringLp);
 
         LinearLayout detailCol = Ui.col(this);
@@ -931,7 +957,7 @@ public class MainActivity extends Activity {
         LinearLayout memStrip = Ui.row(this);
         Ui.margins(memStrip, this, 0, 12, 0, 0);
         memStrip.setBackground(Ui.rounded(Ui.DARK_PILL, 14, this));
-        memStrip.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8));
+        memStrip.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
 
         LinearLayout cUsed = Ui.col(this); cUsed.setGravity(Gravity.CENTER);
         heroMemUsed = Ui.textW(this, "—", 12.5f, Color.WHITE, 700);
@@ -953,54 +979,20 @@ public class MainActivity extends Activity {
 
         hero.addView(memStrip);
 
-        // 4 Quick Action Pil terintegrasi dengan jarak eksplisit 8dp (tidak dempet!)
-        LinearLayout qaRow = Ui.row(this);
-        LinearLayout.LayoutParams qaLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        qaLp.setMargins(0, Ui.dp(this, 14), 0, 0);
-        LinearLayout boostPill = heroQuickPill(Ui.I_BOLT, Ui.YELLOW, Ui.ON_YELLOW, "Boost",
-                v -> doBoost(null));
-        boostPill.setOnLongClickListener(v -> { boostNow(null); return true; });
-        qaRow.addView(boostPill, Ui.lpWeight(1));
-        View qg1 = new View(this); qaRow.addView(qg1, Ui.lp(Ui.dp(this, 8), 1));
-        qaRow.addView(heroQuickPill(Ui.I_TARGET, Ui.DARK_PILL_ALT, Ui.ACCENT_ON_DARK, "Focus",
-                v -> showTab(TAB_FOCUS)), Ui.lpWeight(1));
-        View qg2 = new View(this); qaRow.addView(qg2, Ui.lp(Ui.dp(this, 8), 1));
-        qaRow.addView(heroQuickPill(Ui.I_SCAN, Ui.DARK_PILL_ALT, Ui.GREEN, "Scan",
-                v -> { morePage = "sec"; showTab(TAB_MORE); runScan(); }), Ui.lpWeight(1));
-        View qg3 = new View(this); qaRow.addView(qg3, Ui.lp(Ui.dp(this, 8), 1));
-        qaRow.addView(heroQuickPill(Ui.I_OVERLAY, Ui.DARK_PILL_ALT, Ui.CORAL, "Overlay",
-                v -> toggleOverlay()), Ui.lpWeight(1));
-        hero.addView(qaRow, qaLp);
+        // Satu aksi utama Home: Boost (Primary). Focus/Scan/Overlay tidak
+        // diduplikasi di sini; tempatnya di nav, Lainnya, dan tab Focus.
+        TextView boostBtn = Ui.gradientButton(this, "Boost");
+        boostBtn.setContentDescription(tr3("Boost RAM sekarang", "Boost RAM now",
+                "Optimizar RAM ahora"));
+        LinearLayout.LayoutParams boostLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52));
+        boostLp.setMargins(0, Ui.dp(this, 16), 0, 0);
+        boostBtn.setLayoutParams(boostLp);
+        boostBtn.setOnClickListener(v -> doBoost(null));
+        boostBtn.setOnLongClickListener(v -> { boostNow(null); return true; });
+        hero.addView(boostBtn);
 
         updateDashboardRam();
-    }
-
-    private LinearLayout heroQuickPill(String icon, int circleBg, int fg, String label,
-                                       View.OnClickListener click) {
-        LinearLayout pill = Ui.col(this);
-        pill.setGravity(Gravity.CENTER);
-        pill.setBackground(Ui.rounded(Ui.DARK_PILL, 18, this));
-        pill.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10));
-        pill.setClickable(true);
-        Ui.touchScale(pill);
-        pill.setOnClickListener(click);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
-                ViewGroup.LayoutParams.WRAP_CONTENT, 1);
-        lp.setMargins(Ui.dp(this, 4), 0, Ui.dp(this, 4), 0);
-        pill.setLayoutParams(lp);
-        LinearLayout circle = Ui.col(this);
-        circle.setGravity(Gravity.CENTER);
-        circle.setBackground(Ui.rounded(circleBg, 999, this));
-        circle.setLayoutParams(Ui.lp(Ui.dp(this, 36), Ui.dp(this, 36)));
-        circle.addView(Ui.icon(this, icon, fg, 18));
-        pill.addView(circle);
-        TextView t = Ui.textW(this, label, 11.5f, Color.WHITE, 600);
-        t.setSingleLine(true);
-        t.setGravity(Gravity.CENTER);
-        t.setPadding(0, Ui.dp(this, 6), 0, 0);
-        pill.addView(t);
-        return pill;
     }
 
     private int lastHeroPercent = -1;
@@ -1025,175 +1017,168 @@ public class MainActivity extends Activity {
         heroBar.setPercent(r.percent); if (heroRing != null) heroRing.setFrac(r.percent / 100f);
         if (spark != null) {
             spark.setPoints(ramHistory);
-            sparkPeak.setText("Puncak sesi ini " + Math.round(spark.peak() * 100) + "%");
+            sparkPeak.setText(tr3("Puncak ", "Peak ", "Pico ") + Math.round(spark.peak() * 100) + "%");
         }
     }
 
-    private void buildBento(LinearLayout page) {
-        Ram r = Ram.read(this);
-        int susp = suspiciousCount();
+    /** Status Home: satu kartu list, baris dipisah divider (bukan bento). */
+    private void buildHomeStatus(LinearLayout page) {
+        LinearLayout c = card(page, 20);
+        c.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        // Focus Mode: switch (bukan tombol Turn Off besar), status teks jelas.
+        boolean on = prefs.focusServiceOn();
         String activeFocus = prefs.activeFocus();
-
-        // Baris 1: Gaya Bento 2-kolom referensi (Kiri kartu warna aksen hangat, Kanan kartu gelap angka besar)
-        LinearLayout row1 = Ui.row(this);
-        LinearLayout leftFocus = Ui.col(this);
-        leftFocus.setMinimumHeight(Ui.dp(this, 118));
-        leftFocus.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 24, this));
-        leftFocus.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
-        leftFocus.setClickable(true);
-        Ui.touchScale(leftFocus);
-        leftFocus.setOnClickListener(v -> showTab(TAB_FOCUS));
-        LinearLayout lfTop = Ui.row(this);
-        lfTop.addView(iconTile(Ui.I_TARGET, Ui.YELLOW, Ui.ON_YELLOW, 38));
-        TextView lfTag = Ui.badge(this, prefs.focusApps().size() + " app", Ui.DARK_CARD, Ui.ACCENT_ON_DARK);
-        LinearLayout lfRight = Ui.col(this);
-        lfRight.setGravity(Gravity.END);
-        lfRight.addView(lfTag);
-        lfTop.addView(lfRight, Ui.lpWeight(1));
-        leftFocus.addView(lfTop);
-        TextView lfVal = Ui.textW(this, !activeFocus.isEmpty() ? Apps.labelOf(this, activeFocus)
-                : (prefs.focusServiceOn() ? "Siaga" : "Nonaktif"), 18, Ui.INK, 800);
-        lfVal.setSingleLine(true);
-        lfVal.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        lfVal.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 2));
-        leftFocus.addView(lfVal);
-        leftFocus.addView(Ui.text(this, "Focus Mode", 12, Ui.SUB, false));
-        row1.addView(leftFocus, Ui.lpWeight(1));
-
-        View gap1 = new View(this);
-        gap1.setLayoutParams(Ui.lp(Ui.dp(this, 12), 1));
-        row1.addView(gap1);
-
-        LinearLayout rightStat = Ui.col(this);
-        rightStat.setMinimumHeight(Ui.dp(this, 118));
-        rightStat.setBackground(Ui.darkCard(this, 24));
-        rightStat.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
-        rightStat.setClickable(true);
-        Ui.touchScale(rightStat);
-        rightStat.setOnClickListener(v -> showTab(TAB_TASK));
-        TextView rsVal = Ui.textW(this, ramKnown ? String.valueOf(runningNonSystem()) : "…", 32, Ui.ACCENT_ON_DARK, 800);
-        rsVal.setSingleLine(true);
-        rightStat.addView(rsVal);
-        rightStat.addView(Ui.textW(this, "Proses Berjalan", 13, Color.WHITE, 700));
-        TextView rsSub = Ui.text(this, "Non-sistem aktif", 11.5f, Ui.DARK_SUB, false);
-        rsSub.setPadding(0, Ui.dp(this, 4), 0, 0);
-        rightStat.addView(rsSub);
-        row1.addView(rightStat, Ui.lpWeight(1));
-        page.addView(row1);
-
-        // Baris 2: RAM Tersedia & Keamanan
-        LinearLayout row2 = Ui.row(this);
-        Ui.margins(row2, this, 0, 12, 0, 14);
-        LinearLayout availCell = bentoCell(Ui.I_CHART, Ui.TINT_SKY, Ui.INDIGO_DEEP,
-                Ram.gb(r.availBytes), "RAM Tersedia • " + r.statusWord());
-        availCell.setClickable(true);
-        Ui.touchScale(availCell);
-        availCell.setOnClickListener(v -> showTab(TAB_TASK));
-        row2.addView(availCell, Ui.lpWeight(1));
-        View gap2 = new View(this);
-        gap2.setLayoutParams(Ui.lp(Ui.dp(this, 12), 1));
-        row2.addView(gap2);
-        LinearLayout secCell = bentoCell(Ui.I_SHIELD, susp > 0 ? Ui.TINT_ROSE : Ui.TINT_MINT,
-                susp > 0 ? Ui.RED : Ui.GREEN,
-                susp < 0 ? tr3("Belum Cek", "Not Scanned", "Sin revisar") : (susp == 0 ? tr3("0 Ancaman", "0 Threats", "0 Riesgos") : susp + tr3(" Bahaya", " Risk", " Riesgo")),
-                "Status Keamanan");
-        secCell.setClickable(true);
-        Ui.touchScale(secCell);
-        secCell.setOnClickListener(v -> { morePage = "sec"; showTab(TAB_MORE); });
-        row2.addView(secCell, Ui.lpWeight(1));
-        page.addView(row2);
+        String focusDesc = on
+                ? (!activeFocus.isEmpty()
+                        ? tr3("Menjaga ", "Guarding ", "Protegiendo ")
+                                + Apps.labelOf(this, activeFocus)
+                        : tr3("Siaga — buka aplikasi fokusmu",
+                                "Standby — open your focus app",
+                                "En espera — abre tu app de enfoque"))
+                : prefs.focusApps().size() + tr3(" aplikasi di daftar fokus",
+                        " apps in focus list", " apps en la lista de enfoque");
+        c.addView(toggleRow("Focus Mode", focusDesc, on, v -> {
+            if (v) {
+                startFocusService(null);
+            } else {
+                FocusService.stop(this);
+                prefs.setFocusServiceOn(false);
+                toast("Focus Mode dimatikan.");
+                showTab(tab);
+            }
+        }));
+        c.addView(divider());
+        c.addView(homeStatusRow(Ui.I_LAYERS,
+                tr3("Proses berjalan", "Running processes", "Procesos activos"),
+                ramKnown ? String.valueOf(runningNonSystem()) : "…",
+                tr3("Aplikasi non-sistem aktif", "Active non-system apps",
+                        "Apps activas no del sistema"),
+                () -> showTab(TAB_TASK)));
+        c.addView(divider());
+        int susp = suspiciousCount();
+        c.addView(homeStatusRow(Ui.I_SHIELD,
+                tr3("Keamanan", "Security", "Seguridad"),
+                susp < 0 ? tr3("Belum dicek", "Not scanned", "Sin revisar")
+                        : (susp == 0 ? tr3("0 ancaman", "0 threats", "0 riesgos")
+                                : susp + tr3(" bahaya", " risks", " riesgos")),
+                tr3("Scan aplikasi & audit izin", "App scan & permission audit",
+                        "Escaneo y auditoria de permisos"),
+                () -> { morePage = "sec"; showTab(TAB_MORE); }));
     }
 
-    private LinearLayout bentoCell(String icon, int tint, int fg, String value, String label) {
-        LinearLayout cell = Ui.col(this);
-        cell.setMinimumHeight(Ui.dp(this, 108));
-        cell.setBackground(Ui.card(this, 22));
-        cell.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14));
-        cell.addView(iconTile(icon, tint, fg, 40));
-        TextView v = Ui.textW(this, value, 18.5f, Ui.INK, 700);
-        v.setSingleLine(true);
-        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        v.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 2));
-        cell.addView(v);
-        cell.addView(Ui.text(this, label, 11.5f, Ui.SUB, false));
-        return cell;
+    private View divider() {
+        View d = new View(this);
+        d.setBackgroundColor(Ui.HAIRLINE);
+        d.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, Ui.dp(this, 1))));
+        return d;
     }
 
-    private void buildSparkCard(LinearLayout page) {
-        LinearLayout c = card(page, 18);
+    private LinearLayout homeStatusRow(String icon, String title, String value,
+                                       String desc, Runnable onTap) {
+        LinearLayout row = Ui.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Ui.dp(this, 56));
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        row.setClickable(true);
+        Ui.touchScale(row);
+        row.setOnClickListener(v -> onTap.run());
+        row.addView(iconTile(icon, Ui.TINT_GREY, Ui.INDIGO_DEEP, 40));
+        LinearLayout col = Ui.col(this);
+        col.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        col.addView(Ui.textW(this, title, 16, Ui.INK, 600));
+        TextView d = Ui.text(this, desc, 13, Ui.SUB, false);
+        d.setMaxLines(1);
+        d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(d);
+        row.addView(col, Ui.lpWeight(1));
+        TextView val = Ui.textW(this, value, 16, Ui.INK, 700);
+        val.setSingleLine(true);
+        row.addView(val);
+        TextView chev = Ui.textW(this, "›", 18, Ui.FAINT, 600);
+        chev.setPadding(Ui.dp(this, 8), 0, 0, 0);
+        row.addView(chev);
+        return row;
+    }
+
+    /** Aktivitas RAM: grafik sesi + pemakan RAM terbanyak, satu kartu. */
+    private void buildActivityCard(LinearLayout page) {
+        LinearLayout c = card(page, 20);
         LinearLayout top = Ui.row(this);
-        top.addView(Ui.text(this, "Riwayat RAM sesi ini", 14, Ui.INK, true), Ui.lpWeight(1));
-        sparkPeak = Ui.badge(this, "Puncak —", Ui.DARK_CARD, Ui.ACCENT_ON_DARK);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        top.addView(Ui.textW(this, tr3("Aktivitas RAM sesi ini", "RAM activity this session",
+                "Actividad de RAM de la sesion"), 16, Ui.INK, 600), Ui.lpWeight(1));
+        sparkPeak = Ui.badge(this, ramHistory.isEmpty()
+                ? tr3("Belum ada data", "No data yet", "Sin datos")
+                : tr3("Puncak ", "Peak ", "Pico ")
+                        + Math.round(sparkPeakFrac() * 100) + "%",
+                Ui.TINT_GREY, Ui.INK);
         top.addView(sparkPeak);
         c.addView(top);
         spark = new Ui.Spark(this);
         spark.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 84)));
         spark.setPoints(ramHistory);
+        Ui.margins(spark, this, 0, 8, 0, 0);
         c.addView(spark);
+        TextView unit = Ui.text(this, tr3("Penggunaan RAM (%) selama Ramzy dibuka",
+                "RAM usage (%) while Ramzy is open",
+                "Uso de RAM (%) con Ramzy abierto"), 12.5f, Ui.SUB, false);
+        c.addView(unit);
+        buildTopHogsInto(c);
     }
 
-    private void buildFocusStatusCard(LinearLayout page) {
-        LinearLayout c = Ui.col(this);
-        boolean on = prefs.focusServiceOn();
-        c.setBackground(on ? Ui.darkCard(this, 24) : Ui.tintedCard(Ui.TINT_CREAM, 24, this));
-        c.setPadding(Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18));
-        c.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Ui.margins(c, this, 0, 0, 0, 12);
-        int nFocus = prefs.focusApps().size();
-        c.addView(Ui.text(this, on ? "Focus Mode sedang siaga" : "Main game tanpa lag?",
-                18, on ? Color.WHITE : Ui.INK, true));
-        TextView desc = Ui.text(this, on
-                ? "Buka aplikasi fokusmu — background lain otomatis dibersihkan. Hanya yang tampil di layar yang dijaga."
-                : nFocus + " aplikasi di daftar fokus. Nyalakan, lalu buka game-nya; sisanya biar Ramzy yang bereskan.",
-                13, on ? Color.argb(230, 255, 255, 255) : Ui.SUB, false);
-        desc.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
-        c.addView(desc);
-        TextView btn = Ui.pillButton(this, on ? "Matikan Focus Mode" : "Mulai Focus Mode",
-                on ? Ui.YELLOW : Ui.DARK_CARD, on ? Ui.ON_YELLOW : Ui.ACCENT_ON_DARK);
-        btn.setOnClickListener(v -> {
-            if (prefs.focusServiceOn()) {
-                FocusService.stop(this);
-                prefs.setFocusServiceOn(false);
-                toast("Focus Mode dimatikan.");
-                showTab(tab);
-            } else {
-                startFocusService(null);
-            }
-        });
-        c.addView(btn);
-        page.addView(c);
+    private float sparkPeakFrac() {
+        float p = 0f;
+        for (float f : ramHistory) p = Math.max(p, f);
+        return p;
     }
 
-    private void buildTopHogsCard(LinearLayout page) {
-        if (!appsLoaded || !ramKnown) return;
+    private void buildTopHogsInto(LinearLayout c) {
+        View div = divider();
+        Ui.margins(div, this, 0, 12, 0, 12);
+        c.addView(div);
+        LinearLayout hTop = Ui.row(this);
+        hTop.setGravity(Gravity.CENTER_VERTICAL);
+        hTop.addView(Ui.textW(this, tr3("Pemakan RAM terbanyak", "Top RAM users",
+                "Mayor uso de RAM"), 16, Ui.INK, 600), Ui.lpWeight(1));
+        TextView seeAll = Ui.textW(this, tr3("Semua ›", "All ›", "Todo ›"), 14,
+                Ui.INDIGO_DEEP, 700);
+        seeAll.setMinHeight(Ui.dp(this, 48));
+        seeAll.setGravity(Gravity.CENTER);
+        seeAll.setClickable(true);
+        seeAll.setOnClickListener(v -> showTab(TAB_TASK));
+        hTop.addView(seeAll);
+        c.addView(hTop);
+        if (!appsLoaded || !ramKnown) {
+            c.addView(Ui.text(this, tr3("Memuat data aplikasi…", "Loading app data…",
+                    "Cargando datos…"), 13, Ui.SUB, false));
+            return;
+        }
         List<Apps.App> hogs = new ArrayList<>();
         Set<String> keep = Apps.protectedPkgs(this, prefs, prefs.activeFocus());
         for (Apps.App a : apps) {
             if (!a.system && a.running && a.ramKb >= 100 * 1024 && !keep.contains(a.pkg)) hogs.add(a);
             if (hogs.size() >= 3) break;
         }
-        if (hogs.isEmpty()) return;
+        if (hogs.isEmpty()) {
+            c.addView(Ui.text(this, tr3(
+                    "Tidak ada aplikasi besar yang berjalan. RAM lega.",
+                    "No large apps running. RAM is comfortable.",
+                    "Sin apps grandes en ejecucion. RAM libre."),
+                    13, Ui.SUB, false));
+            return;
+        }
         long maxHog = Math.max(1L, hogs.get(0).ramKb);
-        LinearLayout c = card(page, 24);
-        LinearLayout hTop = Ui.row(this);
-        hTop.addView(Ui.textW(this, "Pemakan RAM Terbanyak", 15, Ui.INK, 700), Ui.lpWeight(1));
-        TextView seeAll = Ui.badge(this, "Semua", Ui.TINT_GREY, Ui.INK);
-        seeAll.setClickable(true);
-        seeAll.setOnClickListener(v -> showTab(TAB_TASK));
-        hTop.addView(seeAll);
-        c.addView(hTop);
-        TextView d = Ui.text(this, "Kandidat utama untuk dihentikan agar RAM lega.", 12, Ui.SUB, false);
-        d.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 10));
-        c.addView(d);
         for (int i = 0; i < hogs.size(); i++) {
             Apps.App a = hogs.get(i);
             LinearLayout row = Ui.row(this);
-            row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
-            row.addView(appIconView(a, Ui.TINT_PEACH));
+            row.setMinimumHeight(Ui.dp(this, 56));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            row.addView(appIconView(a, Ui.TINT_GREY));
             LinearLayout col = Ui.col(this);
-            col.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 10), 0);
+            col.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
             LinearLayout nameRow = Ui.row(this);
             TextView name = Ui.textW(this, a.label, 13.5f, Ui.INK, 600);
             name.setSingleLine(true);
@@ -1202,15 +1187,14 @@ public class MainActivity extends Activity {
             TextView ramTxt = Ui.textW(this, Ram.mb(a.ramKb), 12, Ui.SUB, 700);
             nameRow.addView(ramTxt);
             col.addView(nameRow);
-            Ui.MiniBar bar = new Ui.MiniBar(this, (float) a.ramKb / maxHog,
-                    i == 0 ? Ui.CORAL : (i == 1 ? Ui.YELLOW : Ui.GREEN));
+            Ui.MiniBar bar = new Ui.MiniBar(this, (float) a.ramKb / maxHog, Ui.YELLOW);
             bar.setLayoutParams(new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 7)));
             Ui.margins(bar, this, 0, 6, 0, 0);
             col.addView(bar);
             row.addView(col, Ui.lpWeight(1));
-            TextView end = Ui.pillButton(this, "End", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12f);
-            end.setPadding(Ui.dp(this, 12), Ui.dp(this, 7), Ui.dp(this, 12), Ui.dp(this, 7));
+            TextView end = Ui.pillButton(this, tr3("Hentikan", "End", "Detener"),
+                    Ui.TINT_GREY, Ui.INK, 14);
             end.setOnClickListener(v -> {
                 if (a.enabled) endTask(a); else toggleFreeze(a);
             });
@@ -1233,7 +1217,7 @@ public class MainActivity extends Activity {
         top.addView(col, Ui.lpWeight(1));
         c.addView(top);
         LinearLayout actions = Ui.row(this);
-        actions.setPadding(0, Ui.dp(this, 14), 0, 0);
+        actions.setPadding(0, Ui.dp(this, 12), 0, 0);
         TextView trim = Ui.pillButton(this, "Pangkas Cache", Ui.DARK_CARD, Ui.ACCENT_ON_DARK);
         trim.setOnClickListener(v -> trimCaches());
         actions.addView(trim, Ui.lpWeight(1));
@@ -1250,7 +1234,7 @@ public class MainActivity extends Activity {
                 : tempC < 38 ? "Aman" : tempC < 43 ? "Hangat" : "Panas";
         LinearLayout thermal = Ui.row(this);
         thermal.setGravity(Gravity.CENTER_VERTICAL);
-        thermal.setPadding(0, Ui.dp(this, 14), 0, 0);
+        thermal.setPadding(0, Ui.dp(this, 12), 0, 0);
         thermal.addView(iconTile(Ui.I_THERMO,
                 tempC >= 43 ? Ui.TINT_ROSE : tempC >= 38 ? Ui.TINT_PEACH : Ui.TINT_MINT,
                 tempC >= 43 ? Ui.RED : tempC >= 38 ? Ui.AMBER : Ui.GREEN, 40));
@@ -1276,7 +1260,7 @@ public class MainActivity extends Activity {
                       "Monitors temperature while gaming and alerts you when warming up.",
                       "Monitorea la temperatura al jugar y avisa si sube."),
                 11.5f, Ui.SUB, false);
-        tHint.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 6));
+        tHint.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         c.addView(tHint);
         c.addView(toggleRow("Mode Dingin (Anti-Panas)",
                 "Kurangi polling CPU & batasi background agar HP tetap adem (Non-Root & Shizuku)",
@@ -1290,7 +1274,7 @@ public class MainActivity extends Activity {
     private float batteryTempCache = -1f;
     private long batteryTempCacheAt = 0L;
 
-    private float batteryTempC() {
+    float batteryTempC() {
         long nowMs = System.currentTimeMillis();
         if (nowMs - batteryTempCacheAt < 10_000L) return batteryTempCache;
         batteryTempCacheAt = nowMs;
@@ -1385,7 +1369,7 @@ public class MainActivity extends Activity {
 
     // ---------- Aksi dashboard ----------
 
-    private void startFocusService(String targetPkg) {
+    void startFocusService(String targetPkg) {
         if (prefs.focusApps().isEmpty() && targetPkg == null) {
             toast("Tambahkan dulu aplikasi/game di tab Focus ya.");
             showTab(TAB_FOCUS);
@@ -1426,7 +1410,7 @@ public class MainActivity extends Activity {
     }
 
     /** Boost manual: pilihan Boost Cepat atau Boost Maksimal + Mode Dingin (Root & Non-Root). */
-    private void boostNow(String keepPkg) {
+    void boostNow(String keepPkg) {
         Ram r = Ram.read(this);
         float t = batteryTempC();
         String mode = Priv.hasRoot() ? "Root" : (Priv.fullControl(this) ? "Shizuku / ADB" : "Non-Root");
@@ -1436,16 +1420,16 @@ public class MainActivity extends Activity {
                 + "\n\n• Boost + Dinginkan: hentikan background, pangkas cache, aktifkan Mode Dingin & standby hemat."
                 + "\n• Boost Performa: bebaskan RAM maksimal untuk gaming/multitasking."
                 + "\nWhitelist, keyboard, launcher & Shizuku tetap aman.";
-        new AlertDialog.Builder(this)
-                .setTitle(Lang.tr(prefs, "Boost & Pendingin HP"))
-                .setMessage(Lang.tr(prefs, info))
-                .setPositiveButton(Lang.tr(prefs, "Boost + Dinginkan"), (d, w) -> doBoost(keepPkg, true))
-                .setNeutralButton(Lang.tr(prefs, "Boost Performa"), (d, w) -> doBoost(keepPkg, false))
-                .setNegativeButton(Lang.tr(prefs, "Batal"), null)
-                .show();
+        Dialogs.message(this, Lang.tr(prefs, "Boost & Pendingin HP"),
+                Lang.tr(prefs, info),
+                new Dialogs.Btn(Lang.tr(prefs, "Boost + Dinginkan"),
+                        Dialogs.PRIMARY, () -> doBoost(keepPkg, true)),
+                new Dialogs.Btn(Lang.tr(prefs, "Boost Performa"),
+                        Dialogs.NEUTRAL, () -> doBoost(keepPkg, false)),
+                new Dialogs.Btn(Lang.tr(prefs, "Batal"), Dialogs.SECONDARY, null));
     }
 
-    private void doBoost(String keepPkg) {
+    void doBoost(String keepPkg) {
         doBoost(keepPkg, prefs.get("cool_mode", false) || batteryTempC() >= 38.5f);
     }
 
@@ -1509,7 +1493,7 @@ public class MainActivity extends Activity {
 
         final TextView countBadge = Ui.textW(this, "", 12f, Ui.INDIGO_DEEP, 700);
         countBadge.setBackground(Ui.rounded(Ui.TINT_CREAM, 999, this));
-        countBadge.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5));
+        countBadge.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4));
         LinearLayout countWrap = Ui.row(this);
         Ui.margins(countWrap, this, 0, 8, 0, 8);
         countWrap.addView(countBadge);
@@ -1611,7 +1595,7 @@ public class MainActivity extends Activity {
             final boolean on = wl.contains(a.pkg);
             final LinearLayout row = Ui.row(this);
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+            row.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
             row.setBackground(Ui.tintedCard(on ? Ui.TINT_CREAM : Ui.TINT_GREY, 14, this));
             Ui.margins(row, this, 0, 0, 0, 8);
 
@@ -1699,7 +1683,7 @@ public class MainActivity extends Activity {
                     "Mode terbatas: RAM per-aplikasi & force-stop total butuh Root atau Shizuku/Shizuku+ yang aktif. End Task tetap dicoba via kill background.",
                     12.5f, Ui.AMBER, false);
             warn.setBackground(Ui.rounded(Ui.TINT_PEACH, 14, this));
-            warn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+            warn.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
             Ui.margins(warn, this, 0, 0, 0, 12);
             page.addView(warn);
         }
@@ -1708,6 +1692,25 @@ public class MainActivity extends Activity {
             taskSearch = q;
             taskShown = 60;
             populateTaskList(taskListBox);
+        LinearLayout restrictCard = card(page, 22);
+        restrictCard.addView(toggleRow("Batasi Background Otomatis",
+                "Setelah End Task, aplikasi dibatasi agar tidak menyala ulang sendiri.",
+                prefs.autoRestrict(), v -> prefs.setAutoRestrict(v)));
+        TextView endWarn = Ui.text(this, tr3(
+                "End All menghentikan aplikasi non-sistem yang berjalan. Whitelist, keyboard, launcher, dan Shizuku tetap aman.",
+                "End All stops running non-system apps. Whitelist, keyboard, launcher, and Shizuku stay safe.",
+                "End All detiene apps no del sistema. Lista blanca, teclado, lanzador y Shizuku quedan seguros."),
+                13, Ui.SUB, false);
+        endWarn.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
+        restrictCard.addView(endWarn);
+        TextView endAll = Ui.pillButton(this, "End All Non-System", Ui.TINT_GREY, Ui.INK, 14f);
+        endAll.setPadding(Ui.dp(this, 24), Ui.dp(this, 12), Ui.dp(this, 24), Ui.dp(this, 12));
+        Ui.margins(endAll, this, 0, 10, 0, 0);
+        endAll.setOnClickListener(v -> confirm("End All Non-System?",
+                "Semua aplikasi non-sistem yang berjalan akan dihentikan, kecuali whitelist, keyboard, launcher, Shizuku, dan aplikasi yang sedang tampil.",
+                () -> doBoost(null)));
+        restrictCard.addView(endAll);
+
         }));
         page.addView(chipRow(new String[]{"Semua", "Non-Sistem", "Sistem", "Whitelist", "Dibekukan"},
                 taskFilter, f -> { taskFilter = f; taskShown = 60; showTab(TAB_TASK); }));
@@ -1719,18 +1722,6 @@ public class MainActivity extends Activity {
             auto.setOnClickListener(v -> autoWhitelist());
             page.addView(auto);
         }
-        LinearLayout restrictCard = card(page, 22);
-        restrictCard.addView(toggleRow("Batasi Background Otomatis",
-                "Setelah End Task, aplikasi dibatasi agar tidak menyala ulang sendiri.",
-                prefs.autoRestrict(), v -> prefs.setAutoRestrict(v)));
-        TextView endAll = Ui.pillButton(this, "End All Non-System", Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 14f);
-        endAll.setPadding(Ui.dp(this, 20), Ui.dp(this, 13), Ui.dp(this, 20), Ui.dp(this, 13));
-        Ui.margins(endAll, this, 0, 10, 0, 0);
-        endAll.setOnClickListener(v -> confirm("End All Non-System?",
-                "Semua aplikasi non-sistem yang berjalan akan dihentikan, kecuali whitelist, keyboard, launcher, Shizuku, dan aplikasi yang sedang tampil.",
-                () -> doBoost(null)));
-        restrictCard.addView(endAll);
-
         page.addView(taskListBox);
         populateTaskList(taskListBox);
         // Refresh 4 dtk hanya saat tab Task terlihat & layar menyala; data
@@ -1781,7 +1772,7 @@ public class MainActivity extends Activity {
         TextView count = Ui.text(this, shown.size() + " proses"
                 + (ramKnown ? " • diurutkan dari RAM terbesar" : " • RAM per-proses belum tersedia"),
                 12, Ui.SUB, false);
-        count.setPadding(Ui.dp(this, 2), 0, 0, Ui.dp(this, 10));
+        count.setPadding(Ui.dp(this, 4), 0, 0, Ui.dp(this, 12));
         box.addView(count);
 
         int cap = Math.min(shown.size(), taskShown);
@@ -1830,7 +1821,7 @@ public class MainActivity extends Activity {
             TextView rb = Ui.badge(this, "Mencurigakan", Ui.TINT_ROSE, Ui.RED);
             LinearLayout.LayoutParams rlp = Ui.lp(ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT);
-            rlp.setMargins(Ui.dp(this, 6), 0, 0, 0);
+            rlp.setMargins(Ui.dp(this, 8), 0, 0, 0);
             nameRow.addView(rb, rlp);
         }
         col.addView(nameRow);
@@ -1881,7 +1872,7 @@ public class MainActivity extends Activity {
                     Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 12f);
             end.setMinHeight(Ui.dp(this, 36));
             end.setGravity(Gravity.CENTER);
-            end.setPadding(Ui.dp(this, 12), Ui.dp(this, 7), Ui.dp(this, 12), Ui.dp(this, 7));
+            end.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
             Ui.margins(end, this, 2, 0, 0, 0);
             end.setOnClickListener(v -> endTask(a));
             row.addView(end);
@@ -1998,7 +1989,7 @@ public class MainActivity extends Activity {
             int dpi = Integer.parseInt(t[3]);
             boolean safe = dpiSafe(dpi);
             LinearLayout row = Ui.row(this);
-            row.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
             row.setClickable(true);
             row.setOnClickListener(v -> confirmDpi(t[0],
                     Integer.parseInt(t[1]), Integer.parseInt(t[2]), dpi));
@@ -2017,7 +2008,7 @@ public class MainActivity extends Activity {
             c.addView(row);
         }
         TextView manualTitle = Ui.textW(this, "Manual", 14, Ui.INK, 700);
-        manualTitle.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 8));
+        manualTitle.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
         c.addView(manualTitle);
         LinearLayout inputs = Ui.row(this);
         EditText dpiIn = dpiInput("DPI");
@@ -2050,7 +2041,7 @@ public class MainActivity extends Activity {
         c.addView(applyManual);
         TextView reset = Ui.pillButton(this, "Reset ke Bawaan HP", Ui.DARK_CARD, Ui.ACCENT_ON_DARK);
         reset.setGravity(Gravity.CENTER);
-        reset.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14));
+        reset.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         Ui.margins(reset, this, 0, 10, 0, 0);
         reset.setOnClickListener(v -> applyDpi(0, 0, 0));
         c.addView(reset);
@@ -2106,7 +2097,7 @@ public class MainActivity extends Activity {
     // Semua fitur yang tidak termasuk menu utama tinggal di sini, rapi
     // per subhalaman. Menu utama tidak mengulanginya lagi.
 
-    private String settingsPage = "main";
+    String settingsPage = "main";
     private String appPickSearch = "";
 
     private void buildSettings(LinearLayout page) {
@@ -2119,6 +2110,14 @@ public class MainActivity extends Activity {
                 TextView chk = Ui.pillButton(this, tr3("Cek Update Sekarang", "Check for Updates Now", "Buscar ahora"),
                         Ui.YELLOW, Ui.ON_YELLOW, 13f);
                 chk.setOnClickListener(v -> checkForUpdate(true));
+                uc.addView(toggleRow(
+                        tr3("Cek update otomatis", "Automatic update check",
+                                "Buscar actualizaciones automaticamente"),
+                        tr3("Ramzy mengecek versi baru sendiri. Matikan bila hanya mau cek manual.",
+                                "Ramzy checks for new versions by itself. Turn off for manual checks only.",
+                                "Ramzy busca versiones nuevas solo. Desactiva para solo manual."),
+                        prefs.get("auto_update_check", true),
+                        v -> prefs.set("auto_update_check", v)));
                 LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                 chkLp.setMargins(0, Ui.dp(this, 16), 0, 0);
@@ -2137,7 +2136,7 @@ public class MainActivity extends Activity {
                         "Manual selection always overrides your device language.",
                         "La seleccion manual siempre tiene prioridad sobre el dispositivo."),
                         12f, Ui.SUB, false);
-                lSub.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 10));
+                lSub.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 12));
                 lc.addView(lSub);
                 String[][] langs = {
                         {"auto", tr3("Otomatis (region perangkat)", "Automatic (device region)", "Automatico (region)")},
@@ -2153,7 +2152,7 @@ public class MainActivity extends Activity {
                     row.setBackground(Ui.roundedStroke(
                             on ? Ui.TINT_CREAM : Ui.TINT_GREY,
                             on ? Ui.YELLOW : Color.TRANSPARENT, on ? 1.5f : 0f, 14, this));
-                    row.setPadding(Ui.dp(this, 14), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
+                    row.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
                     row.setClickable(true);
                     Ui.touchScale(row);
                     View dot = new View(this);
@@ -2185,6 +2184,92 @@ public class MainActivity extends Activity {
                 page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
                 buildThemeCard(page);
                 break;
+            case "setup":
+                page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildSetupPage(this, page);
+                break;
+            case "backup": {
+                page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
+                LinearLayout bc = card(page, 20);
+                bc.addView(Ui.textW(this, tr3("Export & Import Pengaturan",
+                        "Export & Import Settings", "Exportar e importar ajustes"),
+                        16, Ui.INK, 800));
+                TextView bSub = Ui.text(this, tr3(
+                        "Satu berkas JSON berisi whitelist, daftar fokus, tema, bahasa, grup bekukan, jadwal, dan profil. Pindah HP atau install ulang tidak mulai dari nol.",
+                        "One JSON file with whitelist, focus list, theme, language, freeze groups, schedules, and profiles. Moving phones or reinstalling does not start from zero.",
+                        "Un archivo JSON con lista blanca, enfoque, tema, idioma, grupos, horarios y perfiles. Cambiar de telefono no empieza de cero."),
+                        12.5f, Ui.SUB, false);
+                bSub.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
+                bc.addView(bSub);
+                TextView exp = FeaturePages.bigButton(this,
+                        tr3("Export Pengaturan", "Export Settings", "Exportar ajustes"),
+                        Ui.YELLOW, Ui.ON_YELLOW);
+                exp.setOnClickListener(v -> {
+                    Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("application/json")
+                            .putExtra(Intent.EXTRA_TITLE, "ramzy-backup.json");
+                    try { startActivityForResult(i, 4101); } catch (Throwable e) {
+                        toast(tr3("Pemilih berkas tidak tersedia.",
+                                "File picker unavailable.", "Selector no disponible."));
+                    }
+                });
+                bc.addView(exp);
+                TextView imp = FeaturePages.bigButton(this,
+                        tr3("Import Pengaturan", "Import Settings", "Importar ajustes"),
+                        Ui.TINT_GREY, Ui.INK);
+                imp.setOnClickListener(v -> {
+                    Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                            .addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType("*/*");
+                    try { startActivityForResult(i, 4102); } catch (Throwable e) {
+                        toast(tr3("Pemilih berkas tidak tersedia.",
+                                "File picker unavailable.", "Selector no disponible."));
+                    }
+                });
+                bc.addView(imp, FeaturePages.fullWidth(this, 10));
+                break;
+            }
+            case "crash": {
+                page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
+                LinearLayout cc = card(page, 20);
+                cc.addView(Ui.textW(this, tr3("Crash Log Lokal", "Local Crash Log",
+                        "Registro de fallos local"), 16, Ui.INK, 800));
+                String log = CrashLog.read(this);
+                TextView logText = Ui.text(this, log.isEmpty()
+                        ? tr3("Tidak ada crash tercatat. Ramzy sehat.",
+                                "No crashes recorded. Ramzy is healthy.",
+                                "Sin fallos registrados. Ramzy esta sano.")
+                        : log, 11, Ui.SUB, false);
+                logText.setPadding(0, Ui.dp(this, 8), 0, 0);
+                logText.setTextIsSelectable(true);
+                cc.addView(logText);
+                if (!log.isEmpty()) {
+                    TextView share = FeaturePages.bigButton(this,
+                            tr3("Bagikan Crash Log", "Share Crash Log", "Compartir registro"),
+                            Ui.YELLOW, Ui.ON_YELLOW);
+                    share.setOnClickListener(v -> {
+                        Intent send = new Intent(Intent.ACTION_SEND)
+                                .setType("text/plain")
+                                .putExtra(Intent.EXTRA_TEXT, log);
+                        try {
+                            startActivity(Intent.createChooser(send,
+                                    tr3("Bagikan crash log", "Share crash log",
+                                            "Compartir registro")));
+                        } catch (Throwable ignored) { }
+                    });
+                    cc.addView(share, FeaturePages.fullWidth(this, 12));
+                    TextView clear = FeaturePages.bigButton(this,
+                            tr3("Hapus Crash Log", "Clear Crash Log", "Borrar registro"),
+                            Ui.TINT_ROSE, Ui.RED);
+                    clear.setOnClickListener(v -> {
+                        CrashLog.clear(this);
+                        showTab(TAB_MORE);
+                    });
+                    cc.addView(clear, FeaturePages.fullWidth(this, 10));
+                }
+                break;
+            }
             case "widget": {
                 page.addView(backRow("Pengaturan", () -> { settingsPage = "main"; showTab(TAB_MORE); }));
                 LinearLayout wc = card(page, 20);
@@ -2195,7 +2280,7 @@ public class MainActivity extends Activity {
                         "One banana cream, black, and yellow style for every size. The 4x2 widget shows a big RAM percent, used and free RAM, a progress bar, Focus status, and a Boost button. The compact 2x2 shows RAM percent and Boost in exactly the same style.",
                         "Un estilo banana crema, negro y amarillo para todos los tamanos. El widget 4x2 muestra el porcentaje de RAM grande, RAM usada y libre, barra de progreso, estado de Enfoque y boton Boost. El 2x2 compacto muestra el porcentaje y Boost con el mismo estilo exacto."),
                         12.5f, Ui.SUB, false);
-                wSub.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 10));
+                wSub.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
                 wc.addView(wSub);
                 wc.addView(Ui.text(this, tr3(
                         "Cara menambahkan: tekan lama area kosong layar beranda, pilih Widget, cari Ramzy, lalu seret ukuran 4x2 atau 2x2 ke beranda. Di sebagian launcher: tekan lama ikon Ramzy, lalu pilih Widget.",
@@ -2207,7 +2292,7 @@ public class MainActivity extends Activity {
                         "Widget Boost respects your whitelist, keyboard, launcher, Shizuku, and the app on screen. The free RAM number shown is measured before and after, not an estimate. The widget refreshes every 30 minutes and after Boost or Focus changes, with no battery-hungry polling. Tap the widget body to open Ramzy.",
                         "El Boost del widget respeta tu lista blanca, teclado, lanzador, Shizuku y la app en pantalla. El numero de RAM libre mostrado se mide antes y despues, no es una estimacion. El widget se actualiza cada 30 minutos y tras cambios de Boost o Enfoque, sin sondeo que gaste bateria. Toca el widget para abrir Ramzy."),
                         12f, Ui.SUB, false);
-                wNote.setPadding(0, Ui.dp(this, 10), 0, 0);
+                wNote.setPadding(0, Ui.dp(this, 12), 0, 0);
                 wc.addView(wNote);
                 TextView pinBtn = Ui.pillButton(this,
                         tr3("Tambahkan Widget 4x2", "Add 4x2 Widget", "Agregar widget 4x2"),
@@ -2215,31 +2300,55 @@ public class MainActivity extends Activity {
                 pinBtn.setGravity(Gravity.CENTER);
                 LinearLayout.LayoutParams pinLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                pinLp.setMargins(0, Ui.dp(this, 14), 0, 0);
+                pinLp.setMargins(0, Ui.dp(this, 12), 0, 0);
                 pinBtn.setOnClickListener(v -> requestPinWidget());
                 wc.addView(pinBtn, pinLp);
                 break;
             }
             default:
                 page.addView(screenTitle("Pengaturan"));
-                settingsRow(page, Ui.I_SUN, "Tema Tampilan",
-                        "Sistem, terang krim, atau gelap hitam logo", "tema");
-                settingsRow(page, Ui.I_REFRESH, "Cek Update",
-                        "Versi terpasang, changelog, update tersedia", "update");
-                settingsRow(page, Ui.I_GEAR, tr3("Bahasa", "Language", "Idioma"),
-                        tr3("Otomatis ikut region, Indonesia, English, Espanol",
-                            "Auto by region, Indonesian, English, Espanol",
-                            "Automatico por region, indonesio, ingles, espanol"), "bahasa");
-                settingsRow(page, Ui.I_SHIELD, tr3("Whitelist", "Whitelist", "Lista blanca"),
-                        tr3("Semua aplikasi terpasang, pilih yang aman dari boost",
-                            "All installed apps, pick ones safe from boost",
-                            "Todas las apps, elige las seguras"), "whitelist");
-                settingsRow(page, Ui.I_DISPLAY, "DPI & Rasio Layar",
-                        "Template iPhone/Android, manual, rekomendasi aman", "dpi");
-                settingsRow(page, Ui.I_GRID, tr3("Widget Beranda", "Home Widget", "Widget de inicio"),
-                        tr3("RAM persen + Boost sekali ketuk, satu gaya banana",
-                            "RAM percent + one-tap Boost, one banana style",
-                            "RAM en porcentaje + Boost de un toque, un estilo banana"), "widget");
+                settingsGroup(page, tr3("Tampilan", "Appearance", "Apariencia"),
+                        settingsRow(Ui.I_SUN, "Tema Tampilan",
+                                "Sistem, terang krim, atau gelap hitam logo", "tema"),
+                        settingsRow(Ui.I_GEAR, tr3("Bahasa", "Language", "Idioma"),
+                                tr3("Otomatis ikut region, Indonesia, English, Espanol",
+                                    "Auto by region, Indonesian, English, Espanol",
+                                    "Automatico por region, indonesio, ingles, espanol"),
+                                "bahasa"),
+                        settingsRow(Ui.I_GRID, tr3("Widget Beranda", "Home Widget",
+                                        "Widget de inicio"),
+                                tr3("RAM persen + Boost sekali ketuk, warna ikut tema",
+                                    "RAM percent + one-tap Boost, colors follow theme",
+                                    "RAM en porcentaje + Boost de un toque"), "widget"));
+                settingsGroup(page, tr3("Aplikasi & izin", "Apps & permissions",
+                                "Apps y permisos"),
+                        settingsRow(Ui.I_SHIELD, tr3("Whitelist", "Whitelist", "Lista blanca"),
+                                tr3("Semua aplikasi terpasang, pilih yang aman dari boost",
+                                    "All installed apps, pick ones safe from boost",
+                                    "Todas las apps, elige las seguras"), "whitelist"),
+                        settingsRow(Ui.I_DISPLAY, "DPI & Rasio Layar",
+                                "Template iPhone/Android, manual, rekomendasi aman", "dpi"),
+                        settingsRow(Ui.I_CHECK, tr3("Setup & Izin", "Setup & Permissions",
+                                        "Configuracion y permisos"),
+                                tr3("Shizuku, Usage Access, Overlay + pulihkan efek",
+                                    "Shizuku, Usage Access, Overlay + restore effects",
+                                    "Shizuku, Usage Access, Overlay + restaurar"),
+                                "setup"));
+                settingsGroup(page, tr3("Data & diagnostik", "Data & diagnostics",
+                                "Datos y diagnostico"),
+                        settingsRow(Ui.I_DOWNLOAD, tr3("Export & Import", "Export & Import",
+                                        "Exportar e importar"),
+                                tr3("Cadangkan pengaturan ke satu berkas JSON",
+                                    "Back up settings to one JSON file",
+                                    "Respalda ajustes en un JSON"), "backup"),
+                        settingsRow(Ui.I_ALERT, tr3("Crash Log", "Crash Log",
+                                        "Registro de fallos"),
+                                tr3("Catatan error terakhir, hanya di HP ini",
+                                    "Last error record, only on this phone",
+                                    "Ultimo error, solo en este telefono"), "crash"),
+                        settingsRow(Ui.I_REFRESH, "Cek Update",
+                                "Versi terpasang, changelog, update tersedia", "update"));
+                page.addView(sectionTitle(tr3("Dukungan", "Support", "Apoyo")));
 
                 // Kartu Support Kreator / Donasi Saweria dengan logo Saweria
                 LinearLayout donateCard = card(page, 20);
@@ -2262,7 +2371,7 @@ public class MainActivity extends Activity {
                 LinearLayout sawBtn = Ui.row(this);
                 sawBtn.setGravity(Gravity.CENTER);
                 sawBtn.setBackground(Ui.roundedStroke(Color.parseColor("#FAAD14"), Color.argb(40, 0, 0, 0), 1f, 14, this));
-                sawBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 14), Ui.dp(this, 11));
+                sawBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 11), Ui.dp(this, 12), Ui.dp(this, 11));
                 Ui.margins(sawBtn, this, 0, 12, 0, 0);
                 sawBtn.setClickable(true);
                 sawBtn.setFocusable(true);
@@ -2294,6 +2403,14 @@ public class MainActivity extends Activity {
                         + Priv.androidVersion(), 12, Ui.SUB, false));
                 arow.addView(acol, Ui.lpWeight(1));
                 about.addView(arow);
+                TextView lic = Ui.text(this, tr3(
+                        "Lisensi: Ramzy GPL-3.0. Shizuku oleh RikkaApps (Apache-2.0). Font Plus Jakarta Sans (SIL Open Font License 1.1).",
+                        "Licenses: Ramzy GPL-3.0. Shizuku by RikkaApps (Apache-2.0). Plus Jakarta Sans font (SIL Open Font License 1.1).",
+                        "Licencias: Ramzy GPL-3.0. Shizuku de RikkaApps (Apache-2.0). Fuente Plus Jakarta Sans (SIL OFL 1.1)."),
+                        11.5f, Ui.SUB, false);
+                lic.setPadding(0, Ui.dp(this, 12), 0, 0);
+                lic.setLineSpacing(0, 1.15f);
+                about.addView(lic);
                 break;
         }
     }
@@ -2320,37 +2437,55 @@ public class MainActivity extends Activity {
                 "Mantén presionada la pantalla de inicio, elige Widgets y busca Ramzy."));
     }
 
-    private void settingsRow(LinearLayout page, String icon, String title,
-                             String desc, String target) {
+    LinearLayout settingsRow(String icon, String title, String desc, String target) {
         LinearLayout row = Ui.row(this);
-        row.setBackground(Ui.card(this, 18));
-        row.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 16), Ui.dp(this, 14));
-        Ui.margins(row, this, 0, 0, 0, 10);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Ui.dp(this, 56));
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
         row.setClickable(true);
         Ui.touchScale(row);
         row.setOnClickListener(v -> { settingsPage = target; showTab(TAB_MORE); });
-        row.addView(iconTile(icon, Ui.TINT_LAV, Ui.INDIGO_DEEP, 44));
+        row.addView(iconTile(icon, Ui.TINT_GREY, Ui.INDIGO_DEEP, 40));
         LinearLayout col = Ui.col(this);
-        col.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 8), 0);
-        col.addView(Ui.textW(this, title, 15, Ui.INK, 700));
-        col.addView(Ui.text(this, desc, 12, Ui.SUB, false));
+        col.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        TextView t = Ui.textW(this, title, 16, Ui.INK, 600);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(t);
+        TextView d = Ui.text(this, desc, 13, Ui.SUB, false);
+        d.setSingleLine(true);
+        d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(d);
         row.addView(col, Ui.lpWeight(1));
         row.addView(Ui.icon(this, Ui.I_CHEV_R, Ui.FAINT, 22));
-        page.addView(row);
+        return row;
     }
 
-    private LinearLayout backRow(String label, Runnable onBack) {
+    /** Grup pengaturan: judul seksi + satu kartu list ber-divider. */
+    void settingsGroup(LinearLayout page, String title, LinearLayout... rows) {
+        page.addView(sectionTitle(title));
+        LinearLayout g = card(page, 20);
+        g.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+        for (int i = 0; i < rows.length; i++) {
+            if (i > 0) g.addView(divider());
+            g.addView(rows[i]);
+        }
+    }
+
+    LinearLayout backRow(String label, Runnable onBack) {
         LinearLayout row = Ui.row(this);
         row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 12));
         LinearLayout pill = Ui.row(this);
-        pill.setBackground(Ui.rounded(Ui.DARK_CARD, 999, this));
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setMinimumHeight(Ui.dp(this, 48));
+        pill.setBackground(Ui.rounded(Ui.TINT_GREY, 999, this));
         pill.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
         pill.setClickable(true);
         Ui.touchScale(pill);
         pill.setOnClickListener(v -> onBack.run());
-        pill.addView(Ui.icon(this, Ui.I_CHEV_L, Ui.ACCENT_ON_DARK, 16));
-        TextView txt = Ui.textW(this, label, 13, Ui.ACCENT_ON_DARK, 700);
-        txt.setPadding(Ui.dp(this, 6), 0, 0, 0);
+        pill.addView(Ui.icon(this, Ui.I_CHEV_L, Ui.INK, 16));
+        TextView txt = Ui.textW(this, label, 14, Ui.INK, 700);
+        txt.setPadding(Ui.dp(this, 8), 0, 0, 0);
         pill.addView(txt);
         row.addView(pill);
         return row;
@@ -2364,12 +2499,14 @@ public class MainActivity extends Activity {
                 : prefs.themeMode() == 2 ? "Gelap" : "Sistem";
         c.addView(chipRow(new String[]{"Sistem", "Terang", "Gelap"}, themeNow, name -> {
             prefs.setThemeMode("Terang".equals(name) ? 1 : "Gelap".equals(name) ? 2 : 0);
+            RamzyWidgetProvider.updateAll(this);
             showSkeletonThen(this::recreate);
         }));
 
         c.addView(Ui.textW(this, "12 Palet Warna", 13, Ui.INK, 700));
         c.addView(themeSwatchRow(prefs.themeId(), id -> {
             prefs.setThemeId(id);
+            RamzyWidgetProvider.updateAll(this);
             showSkeletonThen(this::recreate);
         }));
 
@@ -2387,6 +2524,7 @@ public class MainActivity extends Activity {
                         "Desactiva para el aspecto Bento solido mas ligero."),
                 prefs.glassStyle(), on -> {
                     prefs.setGlassStyle(on);
+                    RamzyWidgetProvider.updateAll(this);
                     showSkeletonThen(this::recreate);
                 });
         Ui.margins(glassToggle, this, 0, 4, 0, 10);
@@ -2412,13 +2550,13 @@ public class MainActivity extends Activity {
 
     private HorizontalScrollView themeSwatchRow(int activeId, java.util.function.Consumer<Integer> onPick) {
         LinearLayout row = Ui.row(this);
-        row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
         for (int i = 0; i < Ui.THEME_NAMES.length; i++) {
             final int id = i;
             boolean on = i == activeId;
             LinearLayout pill = Ui.row(this);
             pill.setBackground(Ui.rounded(on ? Ui.DARK_CARD : Ui.TINT_GREY, 999, this));
-            pill.setPadding(Ui.dp(this, 10), Ui.dp(this, 7), Ui.dp(this, 13), Ui.dp(this, 7));
+            pill.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
             pill.setClickable(true);
             Ui.touchScale(pill);
             pill.setOnClickListener(v -> onPick.accept(id));
@@ -2431,7 +2569,7 @@ public class MainActivity extends Activity {
             pill.addView(dot);
 
             TextView lbl = Ui.textW(this, Ui.THEME_NAMES[i], 12, on ? Ui.ACCENT_ON_DARK : Ui.INK, 700);
-            lbl.setPadding(Ui.dp(this, 7), 0, 0, 0);
+            lbl.setPadding(Ui.dp(this, 8), 0, 0, 0);
             lbl.setSingleLine(true);
             pill.addView(lbl);
 
@@ -2457,14 +2595,14 @@ public class MainActivity extends Activity {
     private void translateTree(View v) {
         Lang.translateTree(prefs, v);
     }
-    private String tr3(String id, String en, String es) {
+    String tr3(String id, String en, String es) {
         String l = appLang();
         return "id".equals(l) ? id : ("es".equals(l) ? es : en);
     }
 
     private String displayVersion() {
         String v = myVersionName();
-        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.17.0" : v;
+        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.18.0" : v;
     }
 
     private void showSplashAndOnboarding(boolean forceOnboarding) {
@@ -2478,7 +2616,7 @@ public class MainActivity extends Activity {
 
         LinearLayout center = Ui.col(this);
         center.setGravity(Gravity.CENTER);
-        center.setPadding(Ui.dp(this, 28), Ui.dp(this, 28), Ui.dp(this, 28), Ui.dp(this, 28));
+        center.setPadding(Ui.dp(this, 32), Ui.dp(this, 32), Ui.dp(this, 32), Ui.dp(this, 32));
 
         ImageView logo = mascotView(96, 28);
         logo.setScaleX(0.55f);
@@ -2540,11 +2678,11 @@ public class MainActivity extends Activity {
         sc.setVerticalScrollBarEnabled(true);
         sc.setFillViewport(true);
         sc.setOnApplyWindowInsetsListener((v, insets) -> {
-            v.setPadding(Ui.dp(this, 18), insets.getSystemWindowInsetTop() + Ui.dp(this, 14),
+            v.setPadding(Ui.dp(this, 16), insets.getSystemWindowInsetTop() + Ui.dp(this, 12),
                     Ui.dp(this, 18), insets.getSystemWindowInsetBottom() + Ui.dp(this, 24));
             return insets;
         });
-        sc.setPadding(Ui.dp(this, 18), Ui.dp(this, 24), Ui.dp(this, 18), Ui.dp(this, 24));
+        sc.setPadding(Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24));
 
         LinearLayout stack = Ui.col(this);
         int minSectionH = Math.max(Ui.dp(this, 560),
@@ -2554,12 +2692,12 @@ public class MainActivity extends Activity {
         LinearLayout sec1 = Ui.col(this);
         sec1.setMinimumHeight(minSectionH);
         sec1.setGravity(Gravity.CENTER_VERTICAL);
-        sec1.setPadding(Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 18));
+        sec1.setPadding(Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 16));
 
         LinearLayout heroIntro = Ui.col(this);
         heroIntro.setGravity(Gravity.CENTER_HORIZONTAL);
         heroIntro.setBackground(Ui.card(this, 26));
-        heroIntro.setPadding(Ui.dp(this, 20), Ui.dp(this, 24), Ui.dp(this, 20), Ui.dp(this, 20));
+        heroIntro.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24));
 
         TextView step1 = Ui.badge(this, tr("Langkah 1 dari 3", "Step 1 of 3"), Ui.TINT_CREAM, Ui.INDIGO_DEEP);
         Ui.margins(step1, this, 0, 0, 0, 14);
@@ -2581,14 +2719,14 @@ public class MainActivity extends Activity {
                 "Lightweight RAM manager, distraction-free Focus Mode, and device utilities for Non-Root, Shizuku, and Root."),
                 13.5f, Ui.SUB, false);
         appDesc.setGravity(Gravity.CENTER);
-        appDesc.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 14));
+        appDesc.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
         heroIntro.addView(appDesc);
 
         // Snapshot perangkat REAL-TIME
         Ram liveRam = Ram.read(this);
         LinearLayout liveBox = Ui.row(this);
         liveBox.setBackground(Ui.darkCard(this, 18));
-        liveBox.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        liveBox.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         Ui.margins(liveBox, this, 0, 0, 0, 12);
 
         LinearLayout l1 = Ui.col(this); l1.setGravity(Gravity.CENTER);
@@ -2612,7 +2750,7 @@ public class MainActivity extends Activity {
         // Daftar fitur HANYA yang benar-benar ada saat ini
         LinearLayout featBox = Ui.col(this);
         featBox.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 16, this));
-        featBox.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        featBox.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         featBox.addView(Ui.textW(this, tr("Fitur yang siap dipakai", "Features ready to use"), 12.5f, Ui.INK, 700));
         featBox.addView(Ui.text(this, tr(
                 "• Dashboard RAM real-time & Boost Dual-Engine (tombol petir di tengah nav)\n"
@@ -2635,7 +2773,7 @@ public class MainActivity extends Activity {
         TextView scrollCue1 = Ui.pillButton(this, tr("Lanjut ke Privasi", "Continue to Privacy"),
                 Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 13.5f);
         scrollCue1.setGravity(Gravity.CENTER);
-        scrollCue1.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 14));
+        scrollCue1.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
         Ui.margins(scrollCue1, this, 0, 14, 0, 0);
         scrollCue1.setOnClickListener(v -> sc.smoothScrollTo(0, sec2.getTop()));
         sec1.addView(scrollCue1, new LinearLayout.LayoutParams(
@@ -2645,11 +2783,11 @@ public class MainActivity extends Activity {
         // ================= LANGKAH 2: PRIVASI & TRANSPARANSI =================
         sec2.setMinimumHeight(minSectionH);
         sec2.setGravity(Gravity.CENTER_VERTICAL);
-        sec2.setPadding(Ui.dp(this, 2), Ui.dp(this, 16), Ui.dp(this, 2), Ui.dp(this, 18));
+        sec2.setPadding(Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16));
 
         LinearLayout privCard = Ui.col(this);
         privCard.setBackground(Ui.card(this, 26));
-        privCard.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20));
+        privCard.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24));
 
         TextView step2 = Ui.badge(this, tr("Langkah 2 dari 3", "Step 2 of 3"), Ui.TINT_MINT, Ui.GREEN);
         Ui.margins(step2, this, 0, 0, 0, 12);
@@ -2684,12 +2822,12 @@ public class MainActivity extends Activity {
                 + "• Notificaciones: controles rapidos durante el modo enfoque.\n"
                 + "• Shizuku / Root (opcional): ejecuta comandos al pulsar Boost/Enfoque o un guardian automatico que actives."),
                 12.5f, Ui.INK, false);
-        privBody.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 14));
+        privBody.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 12));
         privCard.addView(privBody);
 
         LinearLayout cbBox = Ui.row(this);
         cbBox.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 14, this));
-        cbBox.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        cbBox.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         android.widget.CheckBox cbPrivacy = new android.widget.CheckBox(this);
         cbPrivacy.setChecked(introPrivacyAccepted);
         cbPrivacy.setText(tr(
@@ -2704,7 +2842,7 @@ public class MainActivity extends Activity {
         TextView nextToPerm = Ui.pillButton(this, tr("Lanjut ke Izin Dasar", "Continue to Permissions"),
                 Ui.DARK_CARD, Ui.ACCENT_ON_DARK, 13.5f);
         nextToPerm.setGravity(Gravity.CENTER);
-        nextToPerm.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 14));
+        nextToPerm.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 12));
         Ui.margins(nextToPerm, this, 0, 14, 0, 0);
 
         final TextView finishBtn = Ui.pillButton(this, tr("Mulai Pakai Ramzy", "Start Using Ramzy"),
@@ -2735,11 +2873,11 @@ public class MainActivity extends Activity {
         // ================= LANGKAH 3: IZIN DASAR REAL-TIME =================
         sec3.setMinimumHeight(minSectionH);
         sec3.setGravity(Gravity.CENTER_VERTICAL);
-        sec3.setPadding(Ui.dp(this, 2), Ui.dp(this, 16), Ui.dp(this, 2), Ui.dp(this, 18));
+        sec3.setPadding(Ui.dp(this, 4), Ui.dp(this, 16), Ui.dp(this, 4), Ui.dp(this, 16));
 
         LinearLayout permCard = Ui.col(this);
         permCard.setBackground(Ui.card(this, 26));
-        permCard.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20));
+        permCard.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24));
 
         LinearLayout permTopRow = Ui.row(this);
         permTopRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -2755,7 +2893,7 @@ public class MainActivity extends Activity {
                 "Aktifkan izin yang kamu butuhkan agar Focus Mode dan monitor berjalan optimal. Shizuku / Root bisa diatur nanti dari Beranda.",
                 "Enable the permissions you need so Focus Mode and monitoring work smoothly. Shizuku / Root can be configured later from Home."),
                 12.5f, Ui.SUB, false);
-        permSub.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+        permSub.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 12));
         permCard.addView(permSub);
 
         LinearLayout permList = Ui.col(this);
@@ -2810,7 +2948,7 @@ public class MainActivity extends Activity {
         introPermRefresh.run();
 
         finishBtn.setGravity(Gravity.CENTER);
-        finishBtn.setPadding(Ui.dp(this, 20), Ui.dp(this, 15), Ui.dp(this, 20), Ui.dp(this, 15));
+        finishBtn.setPadding(Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 16));
         Ui.margins(finishBtn, this, 0, 14, 0, 0);
         finishBtn.setOnClickListener(v -> {
             if (!cbPrivacy.isChecked()) {
@@ -2836,7 +2974,7 @@ public class MainActivity extends Activity {
     private LinearLayout introPermRow(String title, String desc, boolean granted, Runnable onGrant) {
         LinearLayout row = Ui.row(this);
         row.setBackground(Ui.tintedCard(granted ? Ui.TINT_MINT : Ui.TINT_GREY, 16, this));
-        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10));
+        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         Ui.margins(row, this, 0, 0, 0, 8);
         LinearLayout col = Ui.col(this);
         col.addView(Ui.textW(this, title, 13.5f, Ui.INK, 700));
@@ -2855,7 +2993,8 @@ public class MainActivity extends Activity {
     private void showSupportCreatorDialog() {
         LinearLayout box = Ui.col(this);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        box.setPadding(Ui.dp(this, 22), Ui.dp(this, 20), Ui.dp(this, 22), Ui.dp(this, 14));
+        box.setBackground(Dialogs.sheetBg(this));
+        box.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 16));
 
         LinearLayout iconRow = Ui.row(this);
         iconRow.setGravity(Gravity.CENTER);
@@ -2866,7 +3005,7 @@ public class MainActivity extends Activity {
 
         TextView t = Ui.textW(this, tr("Support Kreator Ramzy", "Support the Ramzy Creator"), 19, Ui.INK, 800);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 6));
+        t.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
         box.addView(t);
 
         box.addView(Ui.badge(this, "MHFADev • v" + displayVersion(), Ui.YELLOW, Ui.ON_YELLOW));
@@ -2888,16 +3027,14 @@ public class MainActivity extends Activity {
         box.addView(msg);
 
         translateTree(box);
-        new AlertDialog.Builder(this)
-                .setView(box)
-                .setPositiveButton(Lang.tr(prefs, "Support via Saweria"), (d, w) -> {
+        Dialogs.customButtons(this, box,
+                new Dialogs.Btn(Lang.tr(prefs, "Nanti Saja"), Dialogs.SECONDARY, null),
+                new Dialogs.Btn(Lang.tr(prefs, "Support via Saweria"), Dialogs.PRIMARY, () -> {
                     try {
                         startActivity(new Intent(Intent.ACTION_VIEW,
                                 Uri.parse("https://saweria.co/MHFADev")));
                     } catch (Exception e) { toast("https://saweria.co/MHFADev"); }
-                })
-                .setNegativeButton(Lang.tr(prefs, "Nanti Saja"), null)
-                .show();
+                }));
     }
 
     // ---------- Popup update & installer APK langsung di dalam aplikasi ----------
@@ -2906,18 +3043,15 @@ public class MainActivity extends Activity {
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
     private String changelogNow() {
-        return tr3("- Widget beranda baru, satu gaya banana krem, hitam, dan kuning: 4x2 dengan RAM persen besar, terpakai dan bebas, bar progres, status Focus, dan tombol Boost nyata; 2x2 ringkas dengan gaya yang sama. Tambahkan lewat tekan lama layar beranda, pilih Widget, cari Ramzy (atau Lainnya, Pengaturan, Widget Beranda)\n"
-                + "- Boost lebih maksimal dan jujur: target terurut RAM terbesar, hanya yang benar-benar berjalan, hog dibatasi standby, yang bandel diverifikasi lalu di-retry sekali, dan angka RAM bebas adalah hasil ukur sebelum dan sesudah, bukan perkiraan\n"
-                + "- Ramzy sendiri lebih ringan dan lancar: polling hanya saat layar terlihat, refresh Task tidak lagi reset scroll, pencarian di-debounce, ikon diperkecil dan cache dibatasi, dumpsys tidak dipanggil berulang\n"
-                + "- Whitelist, keyboard, launcher, Shizuku, dan aplikasi yang sedang tampil tetap tidak pernah disentuh. Data dan whitelist utuh, install timpa aman",
-                "- New home widget in one banana cream, black, and yellow style: 4x2 with big RAM percent, used and free RAM, progress bar, Focus status, and a real Boost button; compact 2x2 in exactly the same style. Add it by long-pressing your home screen, choosing Widgets, and finding Ramzy (or More, Settings, Home Widget)\n"
-                + "- Boost is stronger and honest: targets sorted by biggest RAM, only apps actually running, hogs standby-restricted, stubborn apps verified and retried once, and the free RAM number is measured before and after, not estimated\n"
-                + "- Ramzy itself is lighter and smoother: polling only while visible, Task refresh no longer resets scroll, search is debounced, icons are downsampled with a bounded cache, and dumpsys is not called repeatedly\n"
-                + "- Whitelist, keyboard, launcher, Shizuku, and the app on screen are still never touched. Data and whitelist preserved, installs over safely",
-                "- Nuevo widget de inicio con un estilo banana crema, negro y amarillo: 4x2 con porcentaje de RAM grande, RAM usada y libre, barra de progreso, estado de Enfoque y boton Boost real; 2x2 compacto con el mismo estilo exacto. Agregalo manteniendo presionada la pantalla de inicio, eligiendo Widgets y buscando Ramzy (o Mas, Ajustes, Widget de inicio)\n"
-                + "- Boost mas fuerte y honesto: objetivos ordenados por mayor RAM, solo apps realmente en ejecucion, las mas pesadas restringidas en espera, las rebeldes verificadas y reintentadas una vez, y el numero de RAM libre se mide antes y despues, no se estima\n"
-                + "- Ramzy es mas ligero y fluido: sondeo solo cuando es visible, la actualizacion de Tareas ya no reinicia el desplazamiento, la busqueda tiene espera, los iconos se reducen con cache limitada y dumpsys no se llama repetidamente\n"
-                + "- La lista blanca, el teclado, el lanzador, Shizuku y la app en pantalla nunca se tocan. Datos y lista blanca intactos, instalacion segura");
+        return tr3("- Redesign UI penuh: Home ringkas satu tombol Boost, Lainnya dan Pengaturan list berkelompok, spacing dan tipografi konsisten\n"
+                + "- Perbaikan crash saat aplikasi dibuka di v4.19.0 (switch Focus di Home)\n"
+                + "- Popup custom mengikuti tema, widget ikut warna tema. Data dan whitelist utuh, install timpa aman",
+                "- Full UI redesign: tidy Home with one Boost button, grouped More and Settings lists, consistent spacing and typography\n"
+                + "- Fixed the v4.19.0 crash on app open (Focus switch on Home)\n"
+                + "- Theme-aware custom popups, widget follows theme color. Data and whitelist preserved",
+                "- Rediseno completo: Inicio ordenado con un boton Boost, listas agrupadas en Mas y Ajustes, espaciado y tipografia consistentes\n"
+                + "- Corregido el cierre al abrir en v4.19.0 (interruptor de Enfoque en Inicio)\n"
+                + "- Popups personalizados segun tema, widget sigue el color del tema. Datos intactos");
     }
 
     private volatile boolean updateDownloading = false;
@@ -2971,12 +3105,39 @@ public class MainActivity extends Activity {
         });
     }
 
+    /** Crash terakhir ditampilkan sekali di pembukaan berikutnya, agar
+     *  pengguna bisa melihat/membagikan stack trace tanpa menebak. */
+    private void showCrashNoticeIfAny() {
+        String log = CrashLog.read(this);
+        if (log.isEmpty()) return;
+        String stamp = String.valueOf(log.hashCode());
+        if (stamp.equals(prefs.getStr("crash_notice_shown", ""))) return;
+        prefs.setStr("crash_notice_shown", stamp);
+        String first = log.split("\n", 2)[0];
+        Dialogs.message(this,
+                tr3("Ramzy sempat crash", "Ramzy crashed last time",
+                        "Ramzy se cerro la vez pasada"),
+                first + "\n\n" + tr3(
+                        "Detailnya tersimpan lokal. Buka untuk melihat atau membagikannya ke developer.",
+                        "Details are saved locally. Open them to view or share with the developer.",
+                        "Los detalles estan guardados localmente. Abrelos para verlos o compartirlos."),
+                new Dialogs.Btn(tr3("Tutup", "Close", "Cerrar"),
+                        Dialogs.SECONDARY, null),
+                new Dialogs.Btn(tr3("Lihat detail", "View details", "Ver detalles"),
+                        Dialogs.PRIMARY, () -> {
+                            tab = TAB_MORE;
+                            morePage = "settings";
+                            settingsPage = "crash";
+                            showTab(TAB_MORE);
+                        }));
+    }
+
     private void showWhatsNewIfUpdated() {
         int vc = myVersionCode();
         if (prefs.lastSeenVersion() != 0 && prefs.lastSeenVersion() < vc) {
             LinearLayout box = Ui.col(this);
             box.setBackground(Ui.card(this, 24));
-            box.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 16));
+            box.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 16));
 
             LinearLayout head = Ui.row(this);
             head.setGravity(Gravity.CENTER_VERTICAL);
@@ -2990,22 +3151,20 @@ public class MainActivity extends Activity {
 
             LinearLayout listCard = Ui.col(this);
             listCard.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 16, this));
-            listCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+            listCard.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
             Ui.margins(listCard, this, 0, 14, 0, 12);
             listCard.addView(Ui.text(this, changelogNow(), 12.5f, Ui.INK, false));
             box.addView(listCard);
 
-            final AlertDialog dlg = new AlertDialog.Builder(this).setView(box).create();
-            if (dlg.getWindow() != null) {
-                dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-            }
+            final android.app.Dialog[] holder = new android.app.Dialog[1];
             TextView ok = Ui.pillButton(this, "Mantap", Ui.YELLOW, Ui.ON_YELLOW, 13.5f);
             ok.setGravity(Gravity.CENTER);
-            ok.setOnClickListener(v -> dlg.dismiss());
+            ok.setMinHeight(Ui.dp(this, 52));
+            ok.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); });
             box.addView(ok, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             translateTree(box);
-            dlg.show();
+            holder[0] = Dialogs.showCustom(this, box, true);
         }
         prefs.setLastSeenVersion(vc);
     }
@@ -3033,7 +3192,8 @@ public class MainActivity extends Activity {
         return lines;
     }
 
-    private void checkForUpdate(boolean manual) {
+    void checkForUpdate(boolean manual) {
+        if (!manual && !prefs.get("auto_update_check", true)) return;
         if (manual) toast("Memeriksa update terbaru…");
         bg.execute(() -> {
             String body = null;
@@ -3086,7 +3246,7 @@ public class MainActivity extends Activity {
 
         LinearLayout box = Ui.col(this);
         box.setBackground(Ui.card(this, 24));
-        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 20), Ui.dp(this, 18));
+        box.setPadding(Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 24), Ui.dp(this, 16));
 
         // Header popup update modern
         LinearLayout head = Ui.row(this);
@@ -3108,7 +3268,7 @@ public class MainActivity extends Activity {
         // Daftar perubahan real-time dari update.json
         LinearLayout logCard = Ui.col(this);
         logCard.setBackground(Ui.tintedCard(Ui.TINT_CREAM, 16, this));
-        logCard.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+        logCard.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
         Ui.margins(logCard, this, 0, 14, 0, 12);
         TextView logTitle = Ui.textW(this, "Yang baru di versi ini", 12.5f, Ui.INK, 700);
         Ui.margins(logTitle, this, 0, 0, 0, 6);
@@ -3159,44 +3319,22 @@ public class MainActivity extends Activity {
         btnRow.addView(goBtn, Ui.lpWeight(1.5f));
         box.addView(btnRow);
 
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setView(box)
-                .setCancelable(true)
-                .create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-        }
-
-        laterBtn.setOnClickListener(v -> dlg.dismiss());
+        final android.app.Dialog[] holder = new android.app.Dialog[1];
+        laterBtn.setMinHeight(Ui.dp(this, 52));
+        goBtn.setMinHeight(Ui.dp(this, 52));
+        laterBtn.setOnClickListener(v -> { if (holder[0] != null) holder[0].dismiss(); });
         final String finalUrl = apkUrl;
         goBtn.setOnClickListener(v -> {
             if (!isAllowedUpdateUrl(finalUrl)) {
                 toast("Link APK update belum tersedia di update.json.");
                 return;
             }
-            dlg.dismiss();
+            if (holder[0] != null) holder[0].dismiss();
             showUpdateProgressDialog(newVc, newVn, finalUrl, expectedSha256);
         });
 
-        // Animasi masuk popup rapi (scale 0.94 -> 1.0 + fade)
         translateTree(box);
-        animatePopupEnter(box);
-        dlg.show();
-    }
-
-    private void animatePopupEnter(View v) {
-        if (v == null) return;
-        if (Ui.isReducedMotion(this)) {
-            v.setAlpha(0f);
-            v.animate().alpha(1f).setDuration(140).start();
-            return;
-        }
-        v.setAlpha(0f);
-        v.setScaleX(0.94f);
-        v.setScaleY(0.94f);
-        v.setTranslationY(Ui.dp(this, 10));
-        v.animate().alpha(1f).scaleX(1f).scaleY(1f).translationY(0f)
-                .setDuration(240).setInterpolator(Ui.easeOut()).start();
+        holder[0] = Dialogs.showCustom(this, box, true);
     }
 
     private String formatEta(long remainingBytes, double bytesPerSec) {
@@ -3218,7 +3356,7 @@ public class MainActivity extends Activity {
                                           String apkUrl, String expectedSha256) {
         LinearLayout box = Ui.col(this);
         box.setBackground(Ui.card(this, 24));
-        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 18), Ui.dp(this, 20), Ui.dp(this, 18));
+        box.setPadding(Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 16));
 
         // Header ringkas
         LinearLayout top = Ui.row(this);
@@ -3280,13 +3418,7 @@ public class MainActivity extends Activity {
         btnRow.addView(actionBtn, Ui.lpWeight(1.4f));
         box.addView(btnRow);
 
-        final AlertDialog dlg = new AlertDialog.Builder(this)
-                .setView(box)
-                .setCancelable(false)
-                .create();
-        if (dlg.getWindow() != null) {
-            dlg.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-        }
+        final android.app.Dialog[] holder = new android.app.Dialog[1];
 
         final java.io.File targetApk = new java.io.File(updateDir(), "ramzy-update-" + newVc + ".apk");
 
@@ -3294,14 +3426,14 @@ public class MainActivity extends Activity {
             if (updateDownloading) {
                 updateCancelRequested = true;
                 titleView.setText("Membatalkan…");
-            } else {
-                dlg.dismiss();
+            } else if (holder[0] != null) {
+                holder[0].dismiss();
             }
         });
 
         translateTree(box);
-        animatePopupEnter(box);
-        dlg.show();
+        holder[0] = Dialogs.showCustom(this, box, false);
+        final android.app.Dialog dlg = holder[0];
 
         // Jika APK sudah tersedia & valid di folder internal, langsung lompat ke tahap 2 -> 3
         if (isValidUpdateApk(targetApk, newVc, expectedSha256)) {
@@ -3341,7 +3473,7 @@ public class MainActivity extends Activity {
                                           android.widget.ProgressBar progBar,
                                           TextView sizeText, TextView etaText,
                                           TextView actionBtn, TextView cancelBtn,
-                                          AlertDialog dlg) {
+                                          android.app.Dialog dlg) {
         updateDownloading = true;
         updateCancelRequested = false;
 
@@ -3618,116 +3750,119 @@ public class MainActivity extends Activity {
 
     private void buildFocus(LinearLayout page) {
         page.addView(screenTitle("Focus Mode"));
-
-        // Hero status Focus Mode
-        LinearLayout hero = Ui.col(this);
         boolean on = prefs.focusServiceOn();
         int focusedCount = prefs.focusApps().size();
+        boolean sessionActive = Sched.sessionActive(prefs);
+        if (sessionActive) focusSessionOpen = true;
+
+        // Hero status ringkas
+        LinearLayout hero = Ui.col(this);
         hero.setBackground(Ui.darkCard(this, 24));
-        hero.setPadding(Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18), Ui.dp(this, 18));
+        hero.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
         hero.setLayoutParams(new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        Ui.margins(hero, this, 0, 0, 0, 12);
-
+        Ui.margins(hero, this, 0, 0, 0, 14);
         LinearLayout heroRow = Ui.row(this);
         heroRow.setGravity(Gravity.CENTER_VERTICAL);
         heroRow.addView(iconTile(Ui.I_GAMEPAD, Color.argb(48, 255, 255, 255), Color.WHITE, 46));
         LinearLayout heroCol = Ui.col(this);
-        heroCol.setPadding(Ui.dp(this, 14), 0, 0, 0);
-        heroCol.addView(Ui.textW(this, on ? "Focus Mode Siaga" : "Focus Mode Nonaktif",
-                17.5f, Color.WHITE, 800));
+        heroCol.setPadding(Ui.dp(this, 12), 0, 0, 0);
+        TextView heroTitle = Ui.textW(this, sessionActive
+                ? tr3("Sesi Fokus Berjalan", "Focus Session Running", "Sesion de enfoque en curso")
+                : on ? "Focus Mode Siaga" : "Focus Mode Nonaktif",
+                17.5f, Color.WHITE, 800);
+        heroTitle.setSingleLine(true);
+        heroTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heroCol.addView(heroTitle);
         String active = prefs.activeFocus();
-        heroCol.addView(Ui.text(this, !active.isEmpty()
+        TextView heroSub = Ui.text(this, sessionActive
+                ? tr3("Berakhir " + Sched.fmtClock(Sched.sessionUntil(prefs))
+                                + " • aplikasi lain ditutup",
+                        "Ends " + Sched.fmtClock(Sched.sessionUntil(prefs))
+                                + " • other apps closed",
+                        "Termina " + Sched.fmtClock(Sched.sessionUntil(prefs))
+                                + " • otras apps cerradas")
+                : !active.isEmpty()
                 ? "Menjaga: " + Apps.labelOf(this, active)
                 : focusedCount + " aplikasi fokus • profil " + prefs.boostProfileName(),
-                12.5f, Ui.DARK_SUB, false));
+                12.5f, Ui.DARK_SUB, false);
+        heroSub.setMaxLines(2);
+        heroSub.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        heroCol.addView(heroSub);
         heroRow.addView(heroCol, Ui.lpWeight(1));
         hero.addView(heroRow);
-
-        TextView btn = Ui.pillButton(this, on ? "Matikan Focus Mode" : "Mulai Focus Mode",
-                on ? Color.parseColor("#3B3B3F") : Ui.YELLOW,
-                on ? Color.WHITE : Ui.ON_YELLOW, 13.5f);
-        btn.setGravity(Gravity.CENTER);
-        Ui.margins(btn, this, 0, 14, 0, 0);
-        btn.setOnClickListener(v -> {
-            if (prefs.focusServiceOn()) {
+        // Nyala/mati = switch, bukan tombol besar (mobile-ui-rapi §6).
+        LinearLayout switchRow = Ui.row(this);
+        switchRow.setGravity(Gravity.CENTER_VERTICAL);
+        switchRow.setMinimumHeight(Ui.dp(this, 56));
+        Ui.margins(switchRow, this, 0, 8, 0, 0);
+        TextView switchLbl = Ui.textW(this, "Focus Mode", 16, Color.WHITE, 600);
+        LinearLayout.LayoutParams slLp = Ui.lpWeight(1);
+        slLp.setMargins(0, 0, Ui.dp(this, 16), 0);
+        switchRow.addView(switchLbl, slLp);
+        Ui.Toggle focusToggle = new Ui.Toggle(this, on);
+        focusToggle.setContentDescription("Focus Mode");
+        focusToggle.setListener(v -> {
+            if (v) {
+                startFocusService(null);
+            } else {
                 FocusService.stop(this);
                 prefs.setFocusServiceOn(false);
                 showTab(TAB_FOCUS);
-            } else {
-                startFocusService(null);
             }
         });
-        hero.addView(btn, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        switchRow.addView(focusToggle);
+        hero.addView(switchRow);
         page.addView(hero);
 
-        // Pengaturan Fokus yang bisa dilipat agar daftar aplikasi langsung terlihat
-        LinearLayout setHeader = Ui.row(this);
-        setHeader.setGravity(Gravity.CENTER_VERTICAL);
-        setHeader.setBackground(Ui.card(this, 18));
-        setHeader.setPadding(Ui.dp(this, 16), Ui.dp(this, 13), Ui.dp(this, 14), Ui.dp(this, 13));
-        Ui.margins(setHeader, this, 0, 0, 0, 10);
-        setHeader.setClickable(true);
-        Ui.touchScale(setHeader);
-        LinearLayout shCol = Ui.col(this);
-        shCol.addView(Ui.textW(this, "Pengaturan Fokus", 14.5f, Ui.INK, 700));
-        shCol.addView(Ui.text(this,
-                "Profil " + prefs.boostProfileName()
-                        + (prefs.autoKillBg() ? " • Auto-kill" : "")
-                        + (prefs.overlay() ? " • Overlay" : ""),
-                11.5f, Ui.SUB, false));
-        setHeader.addView(shCol, Ui.lpWeight(1));
-        final Ui.IconView chev = Ui.icon(this, focusSettingsOpen ? Ui.I_CHEV_L : Ui.I_CHEV_R, Ui.FAINT, 20);
-        setHeader.addView(chev);
-        page.addView(setHeader);
-
-        final LinearLayout settings = Ui.col(this);
-        settings.setBackground(Ui.card(this, 18));
-        settings.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 14));
-        Ui.margins(settings, this, 0, 0, 0, 12);
-        settings.setVisibility(focusSettingsOpen ? View.VISIBLE : View.GONE);
-
-        setHeader.setOnClickListener(v -> {
-            focusSettingsOpen = !focusSettingsOpen;
-            settings.setVisibility(focusSettingsOpen ? View.VISIBLE : View.GONE);
-        });
-
-        settings.addView(toggleRow("Optimasi Saat HP Menyala",
+        // (a) Container Mode Fokus utama
+        LinearLayout mainBody = FeaturePages.expandable(this, page, Ui.I_TARGET,
+                Ui.TINT_CREAM, Ui.INDIGO_DEEP,
+                tr3("Mode Fokus Utama", "Main Focus Mode", "Modo enfoque principal"),
+                tr3("Profil " + prefs.boostProfileName()
+                                + (prefs.autoKillBg() ? " • Auto-kill" : "")
+                                + (prefs.overlay() ? " • Overlay" : ""),
+                        "Profile " + prefs.boostProfileName()
+                                + (prefs.autoKillBg() ? " • Auto-kill" : "")
+                                + (prefs.overlay() ? " • Overlay" : ""),
+                        "Perfil " + prefs.boostProfileName()
+                                + (prefs.autoKillBg() ? " • Auto-kill" : "")
+                                + (prefs.overlay() ? " • Overlay" : "")),
+                focusMainOpen, false, open -> focusMainOpen = open);
+        mainBody.addView(toggleRow("Optimasi Saat HP Menyala",
                 "Bersihkan RAM 2 tahap otomatis setelah restart.",
                 prefs.bootOptimize(), v -> {
                     prefs.setBootOptimize(v);
                     toast(v ? "Optimasi saat HP menyala: AKTIF" : "Optimasi saat HP menyala: mati");
                 }));
-        settings.addView(toggleRow("Auto-Kill Background",
+        mainBody.addView(toggleRow("Auto-Kill Background",
                 "Hentikan aplikasi non-sistem boros RAM saat fokus aktif.",
                 prefs.autoKillBg(), v -> prefs.set("auto_kill_bg", v)));
-        settings.addView(toggleRow("Kill App on Exit",
+        mainBody.addView(toggleRow("Kill App on Exit",
                 "Tutup aplikasi fokus otomatis setelah kamu keluar.",
                 prefs.killOnExit(), v -> prefs.set("kill_on_exit", v)));
-        settings.addView(toggleRow("Pembersihan Berkala",
+        mainBody.addView(toggleRow("Pembersihan Berkala",
                 "Ulangi pembersihan tiap ±75 detik selama sesi fokus.",
                 prefs.periodicBoost(), v -> prefs.set("periodic_boost", v)));
-
         LinearLayout profileCol = Ui.col(this);
         profileCol.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
         profileCol.addView(Ui.textW(this, "Profil Boost", 13.5f, Ui.INK, 700));
         profileCol.addView(Ui.text(this,
                 "Lembut: >80 MB • Normal: >20 MB • Ekstrem: semua + batasi wakeup.",
                 11.5f, Ui.SUB, false));
-        settings.addView(profileCol);
-        settings.addView(chipRow(new String[]{"Lembut", "Normal", "Ekstrem"},
+        mainBody.addView(profileCol);
+        mainBody.addView(chipRow(new String[]{"Lembut", "Normal", "Ekstrem"},
                 prefs.boostProfileName(), name -> {
                     prefs.setBoostProfile("Lembut".equals(name) ? 0 : "Ekstrem".equals(name) ? 2 : 1);
                     toast("Profil boost: " + name);
                 }));
-        settings.addView(toggleRow("Hemat Bandwidth Background",
+        mainBody.addView(toggleRow("Hemat Bandwidth Background",
                 "Batasi jaringan aplikasi lain saat Focus Mode aktif.",
                 prefs.bandwidthSaver(), v -> {
                     prefs.setBandwidthSaver(v);
                     toast(v ? "Hemat bandwidth: AKTIF saat Focus Mode" : "Hemat bandwidth: mati");
                 }));
-        settings.addView(toggleRow("Overlay RAM + Ping",
+        mainBody.addView(toggleRow("Overlay RAM + Ping",
                 "Kapsul kecil persen RAM & ping melayang di layar.",
                 prefs.overlay(), v -> {
                     if (v && !Settings.canDrawOverlays(this)) {
@@ -3742,17 +3877,69 @@ public class MainActivity extends Activity {
                         if (prefs.focusServiceOn()) FocusService.start(this, null);
                     }
                 }));
-        page.addView(settings);
+        FeaturePages.buildProfilesBody(this, mainBody);
+        if (!on) {
+            TextView offNote = Ui.text(this, tr3(
+                    "Focus Mode mati — pengaturan di atas berlaku saat dinyalakan.",
+                    "Focus Mode is off — settings above apply when turned on.",
+                    "Enfoque apagado — los ajustes aplican al encenderlo."),
+                    13, Ui.SUB, false);
+            offNote.setPadding(0, Ui.dp(this, 8), 0, 0);
+            mainBody.addView(offNote);
+            for (int i = 0; i < mainBody.getChildCount() - 1; i++) {
+                mainBody.getChildAt(i).setAlpha(0.55f);
+            }
+        }
 
-        page.addView(sectionTitle("Aplikasi Fokus (" + focusedCount + ")"));
+        // (b) Container Sesi Fokus Terjadwal — dibedakan visualnya (gelap)
+        LinearLayout sessionBody = FeaturePages.expandable(this, page, Ui.I_HISTORY,
+                Ui.YELLOW, Ui.ON_YELLOW,
+                tr3("Sesi Fokus Terjadwal", "Scheduled Focus Session",
+                        "Sesion de enfoque programada"),
+                sessionActive
+                        ? tr3("Berjalan sampai " + Sched.fmtClock(Sched.sessionUntil(prefs)),
+                                "Running until " + Sched.fmtClock(Sched.sessionUntil(prefs)),
+                                "En curso hasta " + Sched.fmtClock(Sched.sessionUntil(prefs)))
+                        : Sched.windowOn(prefs)
+                        ? tr3("Jadwal " + Sched.fmtMin(Sched.winStartMin(prefs))
+                                        + "-" + Sched.fmtMin(Sched.winEndMin(prefs))
+                                        + " • " + Sched.durMin(prefs) + " menit",
+                                "Schedule " + Sched.fmtMin(Sched.winStartMin(prefs))
+                                        + "-" + Sched.fmtMin(Sched.winEndMin(prefs))
+                                        + " • " + Sched.durMin(prefs) + " min",
+                                "Horario " + Sched.fmtMin(Sched.winStartMin(prefs))
+                                        + "-" + Sched.fmtMin(Sched.winEndMin(prefs))
+                                        + " • " + Sched.durMin(prefs) + " min")
+                        : tr3("Atur durasi & jam optimalisasi HP",
+                                "Set duration & phone optimization times",
+                                "Ajusta duracion y horas de optimizacion"),
+                focusSessionOpen, true, open -> focusSessionOpen = open);
+        // Isi sesi di atas permukaan terang agar teks terbaca di tema apa pun:
+        // bungkus dengan kartu solid di dalam container gelap.
+        LinearLayout sessionInner = Ui.col(this);
+        sessionInner.setBackground(Ui.card(this, 18));
+        sessionInner.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
+        sessionBody.addView(sessionInner);
+        FeaturePages.buildSessionBody(this, sessionInner);
+
+        // (c) Container daftar aplikasi/game fokus
+        LinearLayout listBody = FeaturePages.expandable(this, page, Ui.I_GAMEPAD,
+                Ui.TINT_LAV, Ui.INDIGO_DEEP,
+                tr3("Aplikasi Fokus (" + focusedCount + ")",
+                        "Focus Apps (" + focusedCount + ")",
+                        "Apps de enfoque (" + focusedCount + ")"),
+                tr3("Game & aplikasi yang dijaga saat Focus Mode aktif",
+                        "Games & apps protected while Focus Mode is on",
+                        "Juegos y apps protegidas con el Modo Enfoque"),
+                focusListOpen, false, open -> focusListOpen = open);
         final LinearLayout focusListBox = Ui.col(this);
         final LinearLayout filterHolder = Ui.col(this);
-        page.addView(searchField("Cari game atau aplikasi…", focusSearch, q -> {
+        listBody.addView(searchField("Cari game atau aplikasi…", focusSearch, q -> {
             focusSearch = q;
             focusPageCap = 60;
             populateFocusList(focusListBox);
         }));
-        page.addView(filterHolder);
+        listBody.addView(filterHolder);
         Runnable renderFilters = new Runnable() {
             @Override public void run() {
                 filterHolder.removeAllViews();
@@ -3766,11 +3953,11 @@ public class MainActivity extends Activity {
             }
         };
         renderFilters.run();
-        page.addView(focusListBox);
+        listBody.addView(focusListBox);
         populateFocusList(focusListBox);
     }
 
-    private void populateFocusList(final LinearLayout box) {
+    void populateFocusList(final LinearLayout box) {
         box.removeAllViews();
         if (!appsLoaded) {
             box.addView(emptyState("Memuat daftar aplikasi…",
@@ -3829,7 +4016,7 @@ public class MainActivity extends Activity {
             translateTree(box);
     }
 
-    private LinearLayout focusRow(Apps.App a, Set<String> focusSet, final LinearLayout parentBox) {
+    LinearLayout focusRow(Apps.App a, Set<String> focusSet, final LinearLayout parentBox) {
         boolean focused = focusSet.contains(a.pkg);
         LinearLayout row = Ui.row(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
@@ -3863,7 +4050,7 @@ public class MainActivity extends Activity {
         TextView btn = Ui.pillButton(this, focused ? "Aktif" : "Tambah",
                 focused ? Ui.DARK_CARD : Ui.TINT_CREAM,
                 focused ? Ui.ACCENT_ON_DARK : Ui.INDIGO_DEEP, 12f);
-        btn.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8));
+        btn.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8));
         btn.setOnClickListener(v -> {
             boolean added = prefs.toggleFocus(a.pkg);
             toast(added ? a.label + " ditambahkan ke Focus Mode."
@@ -3893,7 +4080,7 @@ public class MainActivity extends Activity {
                         : susp + " aplikasi mencurigakan",
                 17, Ui.INK, true);
         title.setGravity(Gravity.CENTER);
-        title.setPadding(0, Ui.dp(this, 14), 0, Ui.dp(this, 6));
+        title.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 8));
         hero.addView(title);
         TextView desc = Ui.text(this,
                 tr3("Pemeriksaan heuristik lokal: sumber instalasi, ikon tersembunyi, kombinasi izin berisiko, dan aktivitas background yang tidak wajar. Hasilnya petunjuk untuk ditinjau, bukan vonis malware. Semua diproses di perangkat.",
@@ -3944,12 +4131,14 @@ public class MainActivity extends Activity {
                                     a.pkg, android.content.pm.PackageManager.GET_PERMISSIONS);
                             if (pi.requestedPermissions == null) continue;
                             List<String> hits = new ArrayList<>();
+                            List<String> rawPerms = new ArrayList<>();
                             for (String perm : pi.requestedPermissions) {
-                                if (perm.equals("android.permission.CAMERA")) hits.add("Kamera");
-                                else if (perm.equals("android.permission.RECORD_AUDIO")) hits.add("Mikrofon");
+                                if (perm.equals("android.permission.CAMERA")) { hits.add("Kamera"); rawPerms.add(perm); }
+                                else if (perm.equals("android.permission.RECORD_AUDIO")) { hits.add("Mikrofon"); rawPerms.add(perm); }
                                 else if (perm.contains("ACCESS_FINE_LOCATION")
                                         || perm.contains("ACCESS_COARSE_LOCATION")) {
                                     if (!hits.contains("Lokasi")) hits.add("Lokasi");
+                                    if (!rawPerms.contains(perm)) rawPerms.add(perm);
                                 } else if (perm.equals("android.permission.SYSTEM_ALERT_WINDOW")) hits.add("Overlay");
                             }
                             boolean acc = false;
@@ -3966,10 +4155,44 @@ public class MainActivity extends Activity {
                             if (acc) hits.add("Accessibility");
                             if (hits.size() >= 2) {
                                 rows.add(new String[]{a.label, a.pkg,
-                                        String.join(" • ", hits)});
+                                        String.join(" • ", hits),
+                                        String.join(",", rawPerms)});
                             }
                         }
                     } catch (Exception ignored) { }
+                    // Terakhir dipakai dari UsageStats (nyata, bukan perkiraan).
+                    java.util.Map<String, Long> lastUsed = new java.util.HashMap<>();
+                    try {
+                        android.app.usage.UsageStatsManager usm =
+                                (android.app.usage.UsageStatsManager)
+                                        getSystemService(USAGE_STATS_SERVICE);
+                        if (usm != null) {
+                            long nowMs = System.currentTimeMillis();
+                            java.util.List<android.app.usage.UsageStats> stats =
+                                    usm.queryUsageStats(
+                                            android.app.usage.UsageStatsManager.INTERVAL_DAILY,
+                                            nowMs - 90L * 24 * 3600_000L, nowMs);
+                            if (stats != null) {
+                                for (android.app.usage.UsageStats u : stats) {
+                                    Long prev = lastUsed.get(u.getPackageName());
+                                    if (prev == null || u.getLastTimeUsed() > prev) {
+                                        lastUsed.put(u.getPackageName(), u.getLastTimeUsed());
+                                    }
+                                }
+                            }
+                        }
+                    } catch (Throwable ignored) { }
+                    for (String[] r : rows) {
+                        Long lu = lastUsed.get(r[1]);
+                        r[2] = r[2] + " • " + (lu == null || lu == 0
+                                ? tr3("belum pernah tampil (90 hari)",
+                                        "never on screen (90 days)",
+                                        "nunca en pantalla (90 dias)")
+                                : tr3("terakhir ", "last used ", "ultimo uso ")
+                                        + android.text.format.DateUtils.getRelativeTimeSpanString(
+                                                lu, System.currentTimeMillis(),
+                                                android.text.format.DateUtils.DAY_IN_MILLIS));
+                    }
                     rows.sort((x, y) -> y[2].length() - x[2].length());
                     privacyRows = rows;
                     privacyLoading = false;
@@ -3990,9 +4213,9 @@ public class MainActivity extends Activity {
         for (String[] r : privacyRows) {
             if (shown++ >= 15) break;
             LinearLayout row = Ui.row(this);
-            row.setPadding(0, Ui.dp(this, 9), 0, Ui.dp(this, 9));
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
             row.setClickable(true);
-            row.setOnClickListener(v -> openAppInfo(r[1]));
+            row.setOnClickListener(v -> showPrivacyDialog(r));
             LinearLayout col = Ui.col(this);
             TextView name = Ui.textW(this, r[0], 14, Ui.INK, 600);
             name.setSingleLine(true);
@@ -4005,11 +4228,54 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void openAppInfo(String pkg) {
+    void openAppInfo(String pkg) {
         try {
             startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:" + pkg)));
         } catch (Exception ignored) { }
+    }
+
+    private void showPrivacyDialog(final String[] r) {
+        String[] options = {
+                tr3("Cabut izin sensitif (Shizuku)", "Revoke sensitive permissions (Shizuku)",
+                        "Revocar permisos sensibles (Shizuku)"),
+                tr3("Buka info aplikasi", "Open app info", "Abrir info de la app")};
+        Dialogs.items(this, r[0], r[2], options, which -> {
+                    if (which == 1) {
+                        openAppInfo(r[1]);
+                        return;
+                    }
+                    if (!Priv.fullControl(this)) {
+                        toast(tr3("Cabut izin langsung butuh Shizuku/root. Membuka info aplikasi…",
+                                "Direct revoke needs Shizuku/root. Opening app info…",
+                                "Revocar directo necesita Shizuku/root. Abriendo info…"));
+                        openAppInfo(r[1]);
+                        return;
+                    }
+                    confirm(tr3("Cabut izin?", "Revoke permissions?", "Revocar permisos?"),
+                            tr3("Izin kamera/mikrofon/lokasi " + r[0]
+                                            + " dicabut. Aplikasi bisa memintanya lagi saat dibuka.",
+                                    "Camera/microphone/location permissions of " + r[0]
+                                            + " will be revoked. The app may ask again when opened.",
+                                    "Se revocaran camara/microfono/ubicacion de " + r[0]
+                                            + ". La app puede pedirlos de nuevo."),
+                            () -> bg.execute(() -> {
+                                int done = 0;
+                                if (r.length > 3 && !r[3].isEmpty()) {
+                                    for (String perm : r[3].split(",")) {
+                                        if (PrivTools.revokePermission(this, prefs, r[1], perm)) done++;
+                                    }
+                                }
+                                final int doneF = done;
+                                ui.post(() -> toast(doneF > 0
+                                        ? tr3(doneF + " izin dicabut dari " + r[0] + ".",
+                                                doneF + " permissions revoked from " + r[0] + ".",
+                                                doneF + " permisos revocados de " + r[0] + ".")
+                                        : tr3("Tidak ada izin yang berhasil dicabut.",
+                                                "No permissions were revoked.",
+                                                "Ningun permiso revocado.")));
+                            }));
+                });
     }
 
     private LinearLayout findingRow(Apps.App a) {
@@ -4092,14 +4358,14 @@ public class MainActivity extends Activity {
         });
     }
 
-    private LinearLayout emptyState(String title, String desc) {
+    LinearLayout emptyState(String title, String desc) {
         LinearLayout c = card(new LinearLayout(this), 18);
         c.removeAllViews();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
         c.addView(mascotView(72, 20));
         TextView t = Ui.text(this, title, 15, Ui.INK, true);
         t.setGravity(Gravity.CENTER);
-        t.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4));
+        t.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 4));
         c.addView(t);
         TextView d = Ui.text(this, desc, 12.5f, Ui.SUB, false);
         d.setGravity(Gravity.CENTER);
@@ -4154,7 +4420,7 @@ public class MainActivity extends Activity {
         "com.google.android.permissioncontroller", "com.android.vpndialogs",
         "com.android.managedprovisioning", "com.android.storagemanager"
     };
-    private boolean isCriticalPkg(String pkg) {
+    boolean isCriticalPkg(String pkg) {
         if (Priv.isProtectedPkg(this, pkg)) return true;
         for (String c : CRITICAL) if (c.equals(pkg)) return true;
         return pkg.contains("launcher") || pkg.contains("inputmethod")
@@ -4226,7 +4492,7 @@ public class MainActivity extends Activity {
                     long size = (Long) r[2]; boolean critical = (Boolean) r[3];
                     LinearLayout row = Ui.row(this);
                     row.setBackground(Ui.card(this, 18));
-                    row.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12));
+                    row.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12));
                     Ui.margins(row, this, 0, 0, 0, 10);
                     try {
                         ImageView appIcon = new ImageView(this);
@@ -4291,7 +4557,7 @@ public class MainActivity extends Activity {
         });
     }
 
-    private String morePage = "main";
+    String morePage = "main";
     private void buildMore(LinearLayout page) {
         switch (morePage) {
             case "sec":
@@ -4310,105 +4576,166 @@ public class MainActivity extends Activity {
                 page.addView(backRow("Lainnya", () -> { morePage = "main"; settingsPage = "main"; showTab(TAB_MORE); }));
                 buildSettings(page);
                 break;
+            case "history":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildHistoryPage(this, page);
+                break;
+            case "groups":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildGroupsPage(this, page);
+                break;
+            case "storage":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildStoragePage(this, page);
+                break;
+            case "bucket":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildBucketPage(this, page);
+                break;
+            case "power":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                page.addView(screenTitle(tr3("Alat Power", "Power Tools", "Herramientas")));
+                buildPowerCard(page);
+                buildPermissionCard(page);
+                break;
+            case "setup":
+                page.addView(backRow("Lainnya", () -> { morePage = "main"; showTab(TAB_MORE); }));
+                FeaturePages.buildSetupPage(this, page);
+                break;
             default:
                 page.addView(screenTitle("Lainnya"));
-                // 3-Kolom Stat Ringkasan (inspirasi kartu Goal referensi)
+                // Statistik seumur pakai: satu kartu, label sesuai arti angka.
+                LinearLayout stats = card(page, 20);
+                stats.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
                 LinearLayout statsRow = Ui.row(this);
-                Ui.margins(statsRow, this, 0, 0, 0, 14);
-                statsRow.addView(statPillCard(prefs.statBoosts() + "x", "Boost",
-                        Ui.TINT_CREAM, Ui.INK, Ui.SUB), Ui.lpWeight(1));
-                View g1 = new View(this); g1.setLayoutParams(Ui.lp(Ui.dp(this, 10), 1)); statsRow.addView(g1);
-                statsRow.addView(statPillCard(String.valueOf(prefs.statKilled()), "Dihentikan",
-                        Ui.TINT_MINT, Ui.INK, Ui.GREEN), Ui.lpWeight(1));
-                View g2 = new View(this); g2.setLayoutParams(Ui.lp(Ui.dp(this, 10), 1)); statsRow.addView(g2);
-                statsRow.addView(statPillCard(Ram.mb(prefs.statFreedKb()), "RAM Bebas",
-                        Ui.DARK_CARD, Ui.ACCENT_ON_DARK, Ui.DARK_SUB), Ui.lpWeight(1));
-                page.addView(statsRow);
+                statsRow.addView(statCell(prefs.statBoosts() + "x", "Boost"), Ui.lpWeight(1));
+                statsRow.addView(statCell(String.valueOf(prefs.statKilled()),
+                        tr3("Dihentikan", "Stopped", "Detenidas")), Ui.lpWeight(1));
+                statsRow.addView(statCell(Ram.mb(prefs.statFreedKb()),
+                        tr3("Total dibebaskan", "Total freed", "Total liberado")),
+                        Ui.lpWeight(1));
+                stats.addView(statsRow);
 
-                // Grid 2x2 Menu Fitur responsif (WRAP_CONTENT + samakan tinggi otomatis)
-                addResponsiveMoreRow(page,
-                        moreTile(Ui.I_SHIELD, Ui.TINT_MINT, Ui.GREEN, "Keamanan",
-                                "Scan app & audit izin", "sec"),
-                        moreTile(Ui.I_PLUG, Ui.TINT_PEACH, Ui.AMBER, "Cas & Panas",
-                                "Suhu & penjaga baterai", "charge"));
-                addResponsiveMoreRow(page,
-                        moreTile(Ui.I_TRASH, Ui.TINT_ROSE, Ui.RED, "Hapus Bawaan HP",
-                                "Debloat aman tanpa root", "debloat"),
-                        moreTile(Ui.I_GEAR, Ui.TINT_CREAM, Ui.INK, "Pengaturan",
-                                "Tema, Update, DPI, Donasi", "settings"));
+                // >6 menu: list berkelompok judul seksi, bukan grid kartu tinggi.
+                page.addView(sectionTitle(tr3("Keamanan & sistem", "Security & system",
+                        "Seguridad y sistema")));
+                LinearLayout g1 = card(page, 20);
+                g1.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+                g1.addView(moreRow(Ui.I_SHIELD, "Keamanan",
+                        tr3("Scan aplikasi & audit izin", "App scan & permission audit",
+                                "Escaneo y auditoria de permisos"), "sec"));
+                g1.addView(divider());
+                g1.addView(moreRow(Ui.I_CHECK,
+                        tr3("Setup & Izin", "Setup & Permissions", "Configuracion y permisos"),
+                        tr3("3 langkah + pulihkan efek", "3 steps + restore effects",
+                                "3 pasos + restaurar efectos"), "setup"));
+                g1.addView(divider());
+                g1.addView(moreRow(Ui.I_PLUG, "Cas & Panas",
+                        tr3("Suhu & penjaga baterai", "Temperature & battery guard",
+                                "Temperatura y bateria"), "charge"));
+                page.addView(sectionTitle(tr3("Alat power", "Power tools", "Herramientas")));
+                LinearLayout g2 = card(page, 20);
+                g2.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+                g2.addView(moreRow(Ui.I_SPARK,
+                        tr3("Alat Power", "Power Tools", "Herramientas"),
+                        tr3("Pangkas cache, suhu, mode dingin",
+                                "Trim cache, temperature, cool mode",
+                                "Cache, temperatura, modo frio"), "power"));
+                g2.addView(divider());
+                g2.addView(moreRow(Ui.I_FREEZE,
+                        tr3("Grup Bekukan", "Freeze Groups", "Grupos de congelacion"),
+                        tr3("Bekukan banyak aplikasi sekaligus",
+                                "Freeze many apps at once",
+                                "Congela muchas apps a la vez"), "groups"));
+                g2.addView(divider());
+                g2.addView(moreRow(Ui.I_CPU, "Bucket & AppOps",
+                        tr3("Kontrol latar ala power user",
+                                "Power-user background control",
+                                "Control de fondo avanzado"), "bucket"));
+                g2.addView(divider());
+                g2.addView(moreRow(Ui.I_TRASH, "Hapus Bawaan HP",
+                        tr3("Debloat aman tanpa root", "Safe debloat without root",
+                                "Debloat seguro sin root"), "debloat"));
+                page.addView(sectionTitle(tr3("Data & aplikasi", "Data & apps",
+                        "Datos y apps")));
+                LinearLayout g3 = card(page, 20);
+                g3.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+                g3.addView(moreRow(Ui.I_CHART,
+                        tr3("Riwayat", "History", "Historial"),
+                        tr3("RAM, suhu & aplikasi terlaris",
+                                "RAM, temperature & top apps",
+                                "RAM, temperatura y apps top"), "history"));
+                g3.addView(divider());
+                g3.addView(moreRow(Ui.I_STORAGE,
+                        tr3("Penyimpanan & Data", "Storage & Data",
+                                "Almacenamiento y datos"),
+                        tr3("Ukuran & kuota per aplikasi", "Size & data per app",
+                                "Tamano y datos por app"), "storage"));
+                g3.addView(divider());
+                g3.addView(moreRow(Ui.I_TARGET,
+                        tr3("Sesi Fokus", "Focus Session", "Sesion de enfoque"),
+                        tr3("Durasi & jadwal optimalisasi",
+                                "Duration & optimization schedule",
+                                "Duracion y horario"), "focus-session"));
+                page.addView(sectionTitle(tr3("Aplikasi", "App", "Aplicacion")));
+                LinearLayout g4 = card(page, 20);
+                g4.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8));
+                g4.addView(moreRow(Ui.I_GEAR, "Pengaturan",
+                        tr3("Tema, update, DPI, donasi", "Theme, updates, DPI, donate",
+                                "Tema, actualizaciones, DPI, donar"), "settings"));
                 break;
         }
     }
 
-    private LinearLayout statPillCard(String val, String label, int bg, int valCol, int lblCol) {
+    private LinearLayout statCell(String val, String label) {
         LinearLayout c = Ui.col(this);
         c.setGravity(Gravity.CENTER);
-        c.setBackground(Ui.rounded(bg, 22, this));
-        c.setPadding(Ui.dp(this, 8), Ui.dp(this, 15), Ui.dp(this, 8), Ui.dp(this, 15));
-        float sp = val != null && val.length() >= 8 ? 15.5f : (val != null && val.length() >= 6 ? 17.5f : 20f);
-        TextView v = Ui.textW(this, val, sp, valCol, 800);
+        TextView v = Ui.textW(this, val, 18, Ui.INK, 800);
         v.setFontFeatureSettings("tnum");
         v.setSingleLine(true);
-        v.setMaxLines(1);
-        v.setAutoSizeTextTypeUniformWithConfiguration(11, 20, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
         v.setGravity(Gravity.CENTER);
-        v.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         c.addView(v);
-        TextView l = Ui.text(this, label, 11f, lblCol, false);
+        TextView l = Ui.text(this, label, 12.5f, Ui.SUB, false);
         l.setSingleLine(true);
-        l.setMaxLines(1);
-        l.setAutoSizeTextTypeUniformWithConfiguration(9, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        l.setEllipsize(android.text.TextUtils.TruncateAt.END);
         l.setGravity(Gravity.CENTER);
-        l.setPadding(0, Ui.dp(this, 3), 0, 0);
-        l.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        l.setPadding(0, Ui.dp(this, 4), 0, 0);
         c.addView(l);
         return c;
     }
 
-    /** Baris 2 kartu responsif: tinggi ikut konten (DPI, bahasa, skala font) & selalu sama tinggi. */
-    private void addResponsiveMoreRow(LinearLayout parent, final LinearLayout left, final LinearLayout right) {
-        final LinearLayout row = Ui.row(this);
-        row.setBaselineAligned(false);
-        row.setGravity(Gravity.TOP);
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.setMargins(0, 0, 0, Ui.dp(this, 12));
-        row.addView(left, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        View gap = new View(this);
-        gap.setLayoutParams(Ui.lp(Ui.dp(this, 12), 1));
-        row.addView(gap);
-        row.addView(right, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        row.post(() -> {
-            int maxH = Math.max(left.getHeight(), right.getHeight());
-            if (maxH > 0) {
-                if (left.getHeight() < maxH) left.setMinimumHeight(maxH);
-                if (right.getHeight() < maxH) right.setMinimumHeight(maxH);
+    /** Baris menu Lainnya: ikon netral, judul item, deskripsi 1 baris, chevron kanan. */
+    private LinearLayout moreRow(String icon, String title, String desc, String target) {
+        LinearLayout row = Ui.row(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(Ui.dp(this, 56));
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+        row.setClickable(true);
+        Ui.touchScale(row);
+        row.setOnClickListener(v -> {
+            if ("focus-session".equals(target)) {
+                focusSessionOpen = true;
+                showTab(TAB_FOCUS);
+            } else {
+                morePage = target;
+                showTab(TAB_MORE);
             }
         });
-        parent.addView(row, rlp);
-    }
-
-    private LinearLayout moreTile(String icon, int tint, int fg, String title, String desc, String target) {
-        LinearLayout c = Ui.col(this);
-        c.setMinimumHeight(Ui.dp(this, 118));
-        c.setBackground(Ui.card(this, 22));
-        c.setPadding(Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16), Ui.dp(this, 16));
-        c.setClickable(true);
-        Ui.touchScale(c);
-        c.setOnClickListener(v -> { morePage = target; showTab(TAB_MORE); });
-        LinearLayout circle = Ui.col(this);
-        circle.setGravity(Gravity.CENTER);
-        circle.setBackground(Ui.rounded(tint, 999, this));
-        circle.setLayoutParams(Ui.lp(Ui.dp(this, 44), Ui.dp(this, 44)));
-        circle.addView(Ui.icon(this, icon, fg, 22));
-        c.addView(circle);
-        TextView t = Ui.textW(this, title, 15, Ui.INK, 700);
-        t.setPadding(0, Ui.dp(this, 12), 0, Ui.dp(this, 3));
-        c.addView(t);
-        c.addView(Ui.text(this, desc, 11.5f, Ui.SUB, false));
-        return c;
+        row.addView(iconTile(icon, Ui.TINT_GREY, Ui.INDIGO_DEEP, 40));
+        LinearLayout col = Ui.col(this);
+        col.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 12), 0);
+        TextView t = Ui.textW(this, title, 16, Ui.INK, 600);
+        t.setSingleLine(true);
+        t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(t);
+        TextView d = Ui.text(this, desc, 13, Ui.SUB, false);
+        d.setSingleLine(true);
+        d.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        col.addView(d);
+        row.addView(col, Ui.lpWeight(1));
+        row.addView(Ui.textW(this, "›", 18, Ui.FAINT, 600));
+        return row;
     }
 
     // ================= Jaringan =================
@@ -4498,6 +4825,61 @@ public class MainActivity extends Activity {
             case android.os.BatteryManager.BATTERY_HEALTH_OVER_VOLTAGE: return "Tegangan berlebih";
             case android.os.BatteryManager.BATTERY_HEALTH_COLD: return "Terlalu dingin";
             default: return "Tidak diketahui";
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        final android.net.Uri uri = data.getData();
+        if (requestCode == 4101) {
+            bg.execute(() -> {
+                String json = Backup.exportJson(prefs);
+                boolean ok = false;
+                if (json != null) {
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(uri)) {
+                        if (out != null) {
+                            out.write(json.getBytes("UTF-8"));
+                            ok = true;
+                        }
+                    } catch (Throwable ignored) { }
+                }
+                final boolean okF = ok;
+                ui.post(() -> toast(okF
+                        ? tr3("Pengaturan diexport.", "Settings exported.", "Ajustes exportados.")
+                        : tr3("Export gagal.", "Export failed.", "Exportacion fallida.")));
+            });
+        } else if (requestCode == 4102) {
+            bg.execute(() -> {
+                String text = null;
+                try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
+                    if (in != null) {
+                        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            bos.write(buf, 0, n);
+                            if (bos.size() > 2_000_000) break;
+                        }
+                        text = bos.toString("UTF-8");
+                    }
+                } catch (Throwable ignored) { }
+                final String err = Backup.importJson(prefs, text);
+                ui.post(() -> {
+                    if (err == null) {
+                        Sched.scheduleAll(this);
+                        toast(tr3("Pengaturan diimport. Menerapkan…",
+                                "Settings imported. Applying…",
+                                "Ajustes importados. Aplicando…"));
+                        showSkeletonThen(this::recreate);
+                    } else {
+                        toast(tr3("Berkas tidak valid, tidak ada yang diubah.",
+                                "Invalid file, nothing was changed.",
+                                "Archivo no valido, nada cambio."));
+                    }
+                });
+            });
         }
     }
 

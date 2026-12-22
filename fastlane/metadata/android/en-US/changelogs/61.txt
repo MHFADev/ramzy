@@ -1,0 +1,1 @@
+UI redesign: cleaner Home/Focus/Tasks/More. Scheduled Focus Sessions, scheduled Boost, per-app history, Freeze Groups, auto profiles (DND/brightness), export/import settings, themed dialogs, widget follows theme. Fixed force close on open.

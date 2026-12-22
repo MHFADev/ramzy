@@ -48,7 +48,15 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Alarm internal: Jadwal Boost, Sesi Fokus, sampling riwayat -->
+        <receiver
+            android:name=".SchedReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <service
             android:name=".FocusService"

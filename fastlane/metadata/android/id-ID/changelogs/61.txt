@@ -1,0 +1,1 @@
+Redesign UI: Home/Focus/Tasks/More lebih rapi. Sesi Fokus Terjadwal, Jadwal Boost, riwayat per aplikasi, Grup Bekukan, profil otomatis (DND/kecerahan), export/import pengaturan, popup ikut tema, widget ikut tema. Perbaikan force close saat dibuka.

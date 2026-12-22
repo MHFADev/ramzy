@@ -40,6 +40,14 @@ public final class BoostEngine {
      */
     public static Result run(Context ctx, Prefs prefs, String keepPkg,
                              boolean coolMode, long thresholdKb, boolean countStats) {
+        return run(ctx, prefs, keepPkg, coolMode, thresholdKb, countStats, null);
+    }
+
+    /** Varian dengan daftar paket ekstra yang dilindungi (mis. semua aplikasi
+     *  fokus selama Sesi Fokus Terjadwal). Perlindungan standar tetap penuh. */
+    public static Result run(Context ctx, Prefs prefs, String keepPkg,
+                             boolean coolMode, long thresholdKb, boolean countStats,
+                             java.util.Set<String> extraKeep) {
         Result res = new Result();
         res.before = Ram.read(ctx);
 
@@ -49,6 +57,7 @@ public final class BoostEngine {
         Set<String> keep = Apps.protectedPkgs(ctx, prefs, keepPkg != null ? keepPkg : fg);
         if (fg != null) keep.add(fg);
         if (keepPkg != null) keep.add(keepPkg);
+        if (extraKeep != null) keep.addAll(extraKeep);
 
         List<Apps.App> hogs = new ArrayList<>();
         for (Apps.App a : loaded) {

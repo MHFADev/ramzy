@@ -235,6 +235,7 @@ public class FocusService extends Service {
     }
 
     @Override public void onDestroy() {
+        Profiles.restoreAll(this);
         RUNNING = false;
         setActiveFocusState("");
         if (prefs != null) {
@@ -333,6 +334,14 @@ public class FocusService extends Service {
         String fg = Apps.foregroundPkg(this);
         if (fg == null) fg = lastForeground;
         if (fg == null) return;
+        // Profil otomatis per aplikasi (DND/kecerahan) mengikuti foreground.
+        Profiles.onForeground(this, prefs, fg);
+        // Sesi Fokus Terjadwal: jaga aplikasi lain tetap tertutup berkala.
+        if (Sched.sessionActive(prefs)
+                && System.currentTimeMillis() - lastBoostAt > PERIODIC_MS
+                && prefs.autoKillBg()) {
+            boostSessionAsync(fg);
+        }
 
         // Soft Focus ringan ketika Ramzy sendiri sedang dibuka (~50% headroom)
         if (fg.equals(getPackageName())) {
@@ -442,6 +451,20 @@ public class FocusService extends Service {
             } finally {
                 boosting.set(false);
                 if (after != null) handler.post(after);
+            }
+        });
+    }
+
+    private void boostSessionAsync(final String fg) {
+        if (!boosting.compareAndSet(false, true)) return;
+        runOnWorker(() -> {
+            try {
+                BoostEngine.run(this, prefs, fg, prefs.coolMode(),
+                        prefs.boostThresholdKb(), false, prefs.focusApps());
+                lastBoostAt = System.currentTimeMillis();
+            } catch (Throwable ignored) {
+            } finally {
+                boosting.set(false);
             }
         });
     }

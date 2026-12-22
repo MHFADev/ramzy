@@ -7,4 +7,7 @@
     <string name="widget_boost">Boost</string>
     <string name="widget_ram_used">RAM terpakai</string>
     <string name="widget_focus_off">Focus nonaktif</string>
+    <string name="shortcut_boost">Boost Sekarang</string>
+    <string name="shortcut_focus">Sesi Fokus</string>
+    <string name="shortcut_task">Task Manager</string>
 </resources>

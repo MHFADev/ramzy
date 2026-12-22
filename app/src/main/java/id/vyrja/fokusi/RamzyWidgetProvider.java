@@ -10,8 +10,12 @@ import android.widget.RemoteViews;
 import android.widget.Toast;
 
 /**
- * Widget beranda Ramzy — SATU gaya untuk semua ukuran (banana krem/hitam/
- * kuning #FFC400, sudut membulat, Plus Jakarta Sans):
+ * Widget beranda Ramzy — SATU layout/gaya untuk semua ukuran (sudut
+ * membulat, Plus Jakarta Sans), WARNA mengikuti tema aplikasi (keputusan
+ * Hilmi 2026-12-21): aksen 12 palet, terang/gelap, dan glass dibaca dari
+ * token Ui saat update; latar + pil Boost digambar sebagai bitmap karena
+ * RemoteViews tidak bisa menerima Drawable custom. Glass di widget adalah
+ * aproksimasi (fill hampir opak + sheen + rim), bukan refraksi asli:
  * - 4x2 (kelas ini): RAM% besar, terpakai/total, bar progres, status Focus,
  *   tombol Boost nyata. Ketuk badan widget membuka Ramzy.
  * - 2x2 (RamzyWidgetCompactProvider): gaya sama, RAM% + Boost saja.
@@ -88,20 +92,36 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
 
     static RemoteViews buildViews(Context ctx, boolean compact) {
         Prefs prefs = new Prefs(ctx);
+        // Warna widget = tema aplikasi saat ini (palet, terang/gelap, glass).
+        Ui.syncThemeFromPrefs(ctx, prefs);
         Ram r = Ram.read(ctx);
         RemoteViews v = new RemoteViews(ctx.getPackageName(),
                 compact ? R.layout.widget_ramzy_compact : R.layout.widget_ramzy);
+
+        v.setImageViewBitmap(R.id.widget_bg_img, bgBitmap());
+        v.setImageViewBitmap(R.id.widget_boost_bg_img, pillBitmap(Ui.YELLOW));
+        v.setTextColor(R.id.widget_title, Ui.INK);
+        v.setTextColor(R.id.widget_percent, Ui.YELLOW);
+        v.setTextColor(R.id.widget_boost_text, Ui.ON_YELLOW);
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            v.setColorStateList(R.id.widget_bar, "setProgressTintList",
+                    android.content.res.ColorStateList.valueOf(Ui.YELLOW));
+            v.setColorStateList(R.id.widget_bar, "setProgressBackgroundTintList",
+                    android.content.res.ColorStateList.valueOf(Ui.HAIRLINE));
+        }
 
         v.setTextViewText(R.id.widget_percent, r.percent + "%");
         v.setProgressBar(R.id.widget_bar, 100, r.percent, false);
 
         boolean boosting = prefs.get("widget_boosting", false);
-        v.setTextViewText(R.id.widget_boost, boosting
+        v.setTextViewText(R.id.widget_boost_text, boosting
                 ? Ui.tr3(prefs, "Membersihkan...", "Boosting...", "Optimizando...")
                 : "Boost");
         v.setBoolean(R.id.widget_boost, "setEnabled", !boosting);
 
         if (!compact) {
+            v.setTextColor(R.id.widget_detail, Ui.SUB);
+            v.setTextColor(R.id.widget_status, Ui.SUB);
             v.setTextViewText(R.id.widget_detail,
                     Ram.gb(r.usedBytes) + " / " + Ram.gb(r.totalBytes) + " "
                             + Ui.tr3(prefs, "terpakai", "used", "usada")
@@ -121,6 +141,70 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
         v.setOnClickPendingIntent(R.id.widget_boost, boostPi);
         return v;
+    }
+
+    /**
+     * Latar widget dari token tema: solid CARD + stroke HAIRLINE; glass =
+     * aproksimasi fill hampir opak (alpha 242) + sheen atas + rim terang +
+     * glow aksen sudut, tetap terbaca di wallpaper apa pun.
+     */
+    private static android.graphics.Bitmap bgBitmap() {
+        int w = 720, h = 420;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv = new android.graphics.Canvas(bmp);
+        android.graphics.Paint p = new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+        float radius = 64f;
+        android.graphics.RectF rect = new android.graphics.RectF(2, 2, w - 2, h - 2);
+        if (Ui.GLASS_STYLE) {
+            int top = Ui.withAlpha(Ui.blendColors(Ui.CARD, android.graphics.Color.WHITE,
+                    Ui.DARK ? 0.14f : 0.35f), 244);
+            int bot = Ui.withAlpha(Ui.blendColors(Ui.CARD, android.graphics.Color.BLACK,
+                    Ui.DARK ? 0.10f : 0.02f), 238);
+            p.setShader(new android.graphics.LinearGradient(0, 0, w * 0.35f, h,
+                    top, bot, android.graphics.Shader.TileMode.CLAMP));
+            cv.drawRoundRect(rect, radius, radius, p);
+            p.setShader(new android.graphics.RadialGradient(w * 0.85f, h * 0.1f,
+                    w * 0.55f, Ui.withAlpha(Ui.YELLOW, Ui.DARK ? 52 : 70),
+                    Ui.withAlpha(Ui.YELLOW, 0), android.graphics.Shader.TileMode.CLAMP));
+            cv.drawRoundRect(rect, radius, radius, p);
+            p.setShader(null);
+            p.setStyle(android.graphics.Paint.Style.STROKE);
+            p.setStrokeWidth(3f);
+            p.setColor(android.graphics.Color.argb(Ui.DARK ? 110 : 200, 255, 255, 255));
+            cv.drawRoundRect(new android.graphics.RectF(3.5f, 3.5f, w - 3.5f, h - 3.5f),
+                    radius - 2, radius - 2, p);
+        } else {
+            p.setColor(Ui.CARD);
+            cv.drawRoundRect(rect, radius, radius, p);
+            p.setStyle(android.graphics.Paint.Style.STROKE);
+            p.setStrokeWidth(3f);
+            p.setColor(Ui.HAIRLINE);
+            cv.drawRoundRect(new android.graphics.RectF(3.5f, 3.5f, w - 3.5f, h - 3.5f),
+                    radius - 2, radius - 2, p);
+        }
+        return bmp;
+    }
+
+    /** Pil tombol Boost warna aksen tema (glass: sheen tipis di atasnya). */
+    private static android.graphics.Bitmap pillBitmap(int accent) {
+        int w = 480, h = 132;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
+                w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas cv = new android.graphics.Canvas(bmp);
+        android.graphics.Paint p = new android.graphics.Paint(
+                android.graphics.Paint.ANTI_ALIAS_FLAG);
+        android.graphics.RectF rect = new android.graphics.RectF(2, 2, w - 2, h - 2);
+        if (Ui.GLASS_STYLE) {
+            int top = Ui.blendColors(accent, android.graphics.Color.WHITE, 0.22f);
+            p.setShader(new android.graphics.LinearGradient(0, 0, 0, h,
+                    top, accent, android.graphics.Shader.TileMode.CLAMP));
+        } else {
+            p.setColor(accent);
+        }
+        cv.drawRoundRect(rect, h / 2f, h / 2f, p);
+        return bmp;
     }
 
     private static String focusStatus(Context ctx, Prefs prefs) {

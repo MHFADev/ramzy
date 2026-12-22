@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="boost"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_boost"
+        android:shortcutLongLabel="@string/shortcut_boost">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="id.vyrja.fokusi"
+            android:targetClass="id.vyrja.fokusi.MainActivity">
+            <extra android:name="shortcut" android:value="boost" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="focus"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_focus"
+        android:shortcutLongLabel="@string/shortcut_focus">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="id.vyrja.fokusi"
+            android:targetClass="id.vyrja.fokusi.MainActivity">
+            <extra android:name="shortcut" android:value="focus" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="task"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/shortcut_task"
+        android:shortcutLongLabel="@string/shortcut_task">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="id.vyrja.fokusi"
+            android:targetClass="id.vyrja.fokusi.MainActivity">
+            <extra android:name="shortcut" android:value="task" />
+        </intent>
+        <categories android:name="android.shortcut.conversation" />
+    </shortcut>
+</shortcuts>
