@@ -40,42 +40,55 @@ public class BoostTileService extends TileService {
     @Override public void onClick() {
         if (!BUSY.compareAndSet(false, true)) return;
         final Prefs prefs = new Prefs(this);
-        Tile t = getQsTile();
-        if (t != null) {
-            t.setState(Tile.STATE_ACTIVE);
-            if (Build.VERSION.SDK_INT >= 29) {
-                t.setSubtitle(Ui.tr3(prefs, "Membersihkan...", "Boosting...", "Optimizando..."));
+        try {
+            Tile t = getQsTile();
+            if (t != null) {
+                t.setState(Tile.STATE_ACTIVE);
+                if (Build.VERSION.SDK_INT >= 29) {
+                    t.setSubtitle(Ui.tr3(prefs, "Membersihkan...", "Boosting...", "Optimizando..."));
+                }
+                t.updateTile();
             }
-            t.updateTile();
-        }
-        WORKER.execute(() -> {
-            // Mesin yang sama dengan Dashboard/widget: perlindungan penuh,
-            // target terurut RAM terbesar, angka bebas terukur availMem.
-            BoostEngine.Result res = null;
-            try {
-                res = BoostEngine.run(this, prefs, null, prefs.coolMode(),
-                        prefs.boostThresholdKb(), true);
-            } catch (Throwable ignored) { }
-            final Ram before = res != null ? res.before : null;
-            final Ram after = res != null ? res.after : Ram.read(this);
-            final String log = "Quick Tile: " + (res != null
-                    ? BoostEngine.resultText(prefs, res) : "RAM " + after.percent + "%");
-            prefs.setLastLog(log);
-            RamzyWidgetProvider.updateAll(this);
-
-            main.post(() -> {
-                BUSY.set(false);
-                Tile tt = getQsTile();
-                if (tt != null) {
-                    tt.setState(Tile.STATE_INACTIVE);
-                    if (Build.VERSION.SDK_INT >= 29 && after != null) {
-                        tt.setSubtitle(before != null
-                                ? (before.percent + "% -> " + after.percent + "%")
-                                : ("RAM " + after.percent + "%"));
-                    }
-                    tt.updateTile();
+        } catch (Throwable ignored) { }
+        try {
+            WORKER.execute(() -> {
+                // Tile = manual atas ketuk: deep, fg terdeteksi dilindungi.
+                BoostEngine.Result res = null;
+                try {
+                    res = BoostEngine.runManual(this, prefs, null, prefs.coolMode(),
+                            prefs.boostThresholdKb(), true);
+                } catch (Throwable ignored) {
+                } finally {
+                    // BUSY reset di finally worker ini juga (v4.19.4),
+                    // bukan hanya di post UI yang bisa gagal terkirim.
+                    BUSY.set(false);
+                    final Ram before = res != null ? res.before : null;
+                    final Ram after = res != null ? res.after : Ram.read(this);
+                    try {
+                        String log = "Quick Tile: " + (res != null
+                                ? BoostEngine.resultText(prefs, res)
+                                : "RAM " + after.percent + "%");
+                        prefs.setLastLog(log);
+                        RamzyWidgetProvider.updateAll(this);
+                    } catch (Throwable ignored) { }
+                    main.post(() -> {
+                        try {
+                            Tile tt = getQsTile();
+                            if (tt != null) {
+                                tt.setState(Tile.STATE_INACTIVE);
+                                if (Build.VERSION.SDK_INT >= 29 && after != null) {
+                                    tt.setSubtitle(before != null
+                                            ? (before.percent + "% -> " + after.percent + "%")
+                                            : ("RAM " + after.percent + "%"));
+                                }
+                                tt.updateTile();
+                            }
+                        } catch (Throwable ignored) { }
+                    });
                 }
             });
-        });
+        } catch (Throwable rejected) {
+            BUSY.set(false);
+        }
     }
 }

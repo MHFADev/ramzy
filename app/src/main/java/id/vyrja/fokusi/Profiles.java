@@ -51,8 +51,14 @@ public final class Profiles {
         return Priv.fullControl(ctx);
     }
 
+    private static volatile String lastFg = null;
+
     /** Dipanggil FocusService tiap foreground berubah. Thread latar. */
     public static void onForeground(Context ctx, Prefs p, String fg) {
+        // Early-return bila foreground sama dengan tick sebelumnya (v4.19.2):
+        // tidak parse focusApps/prefs berulang tiap tick.
+        if (fg != null && fg.equals(lastFg)) return;
+        lastFg = fg;
         try {
             String active = p.getStr("profile_active_pkg", "");
             boolean fgHas = fg != null && p.focusApps().contains(fg) && hasProfile(p, fg);
@@ -111,7 +117,45 @@ public final class Profiles {
     }
 
     public static void restoreAll(Context ctx) {
+        lastFg = null;
         restore(ctx, new Prefs(ctx));
+    }
+
+    /**
+     * Profil diubah saat aplikasi fokusnya sedang aktif di layar (v4.19.3):
+     * terapkan ulang sekarang juga, jangan tunggu keluar-masuk aplikasi.
+     * Panggil dari thread latar (bisa shell).
+     */
+    public static void reapplyIfActive(Context ctx, Prefs p, String pkg) {
+        try {
+            if (pkg == null) return;
+            String active = p.getStr("profile_active_pkg", "");
+            String fg = Apps.foregroundPkg(ctx);
+            boolean onScreen = pkg.equals(active) || pkg.equals(fg);
+            if (!onScreen || !p.focusApps().contains(pkg)) return;
+            lastFg = null;
+            if (!hasProfile(p, pkg)) {
+                if (pkg.equals(active)) restore(ctx, p);
+                return;
+            }
+            if (!pkg.equals(active)) {
+                if (!active.isEmpty()) restore(ctx, p);
+                apply(ctx, p, pkg);
+            } else {
+                // Sudah aktif: sesuaikan DND/kecerahan dengan nilai baru.
+                setDndNow(ctx, dndOn(p, pkg));
+                int pct = brightPct(p, pkg);
+                if (pct >= 0) {
+                    setBrightNow(ctx, pct);
+                } else {
+                    int mode = p.getInt("profile_prev_bright_mode",
+                            Settings.System.SCREEN_BRIGHTNESS_MODE_AUTOMATIC);
+                    int val = p.getInt("profile_prev_bright", 128);
+                    setBrightRaw(ctx, mode, val);
+                }
+            }
+            lastFg = fg;
+        } catch (Throwable ignored) { }
     }
 
     private static void setDndNow(Context ctx, boolean on) {

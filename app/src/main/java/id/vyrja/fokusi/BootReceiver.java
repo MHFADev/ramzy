@@ -21,8 +21,14 @@ public class BootReceiver extends BroadcastReceiver {
         }
         Prefs prefs = new Prefs(ctx);
         // Jadwal + sesi + profil selalu dipulihkan setelah restart.
+        // restoreAll bisa shell: thread latar + goAsync (v4.19.3).
         Sched.scheduleAll(ctx);
-        Profiles.restoreAll(ctx);
+        final PendingResult pending = goAsync();
+        final Context appCtx = ctx.getApplicationContext();
+        new Thread(() -> {
+            try { Profiles.restoreAll(appCtx); } catch (Throwable ignored) { }
+            pending.finish();
+        }, "ramzy-boot-restore").start();
         if (Sched.sessionActive(prefs)) {
             try { FocusService.start(ctx, null); } catch (Throwable ignored) { }
         }

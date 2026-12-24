@@ -130,12 +130,17 @@ public final class Prefs {
     public int statBoosts() { return sp.getInt("stat_boosts", 0); }
     public int statKilled() { return sp.getInt("stat_killed", 0); }
     public long statFreedKb() { return sp.getLong("stat_freed_kb", 0); }
+    private static final Object STAT_LOCK = new Object();
+
+    /** Statistik atomik antar-instance/thread dalam proses (v4.19.3). */
     public void addStats(int killed, long freedKb) {
-        sp.edit()
-                .putInt("stat_boosts", statBoosts() + 1)
-                .putInt("stat_killed", statKilled() + killed)
-                .putLong("stat_freed_kb", statFreedKb() + Math.max(0, freedKb))
-                .apply();
+        synchronized (STAT_LOCK) {
+            sp.edit()
+                    .putInt("stat_boosts", statBoosts() + 1)
+                    .putInt("stat_killed", statKilled() + killed)
+                    .putLong("stat_freed_kb", statFreedKb() + Math.max(0, freedKb))
+                    .commit();
+        }
     }
 
 
@@ -143,5 +148,9 @@ public final class Prefs {
     public void setCoolMode(boolean v) { sp.edit().putBoolean("cool_mode", v).apply(); }
 
     public long lastBoostAt() { return sp.getLong("last_boost_at", 0); }
-    public void setLastBoostAt(long t) { sp.edit().putLong("last_boost_at", t).apply(); }
+    public void setLastBoostAt(long t) {
+        synchronized (STAT_LOCK) {
+            sp.edit().putLong("last_boost_at", t).apply();
+        }
+    }
 }

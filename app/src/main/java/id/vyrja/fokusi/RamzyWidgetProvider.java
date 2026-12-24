@@ -43,10 +43,23 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
         }
     }
 
+    /** Flag boosting kedaluwarsa 2 menit: proses mati di tengah boost
+     *  tidak mengunci widget selamanya (v4.19.3). */
+    static boolean widgetBoosting(Prefs prefs) {
+        if (!prefs.get("widget_boosting", false)) return false;
+        long at = prefs.getLong("widget_boosting_at", 0L);
+        if (System.currentTimeMillis() - at > 120_000L) {
+            prefs.set("widget_boosting", false);
+            return false;
+        }
+        return true;
+    }
+
     private void runWidgetBoost(final Context ctx) {
         final Prefs prefs = new Prefs(ctx);
-        if (prefs.get("widget_boosting", false)) return;
+        if (widgetBoosting(prefs)) return;
         prefs.set("widget_boosting", true);
+        prefs.setLong("widget_boosting_at", System.currentTimeMillis());
         updateAll(ctx);
         Toast.makeText(ctx, Ui.tr3(prefs, "Ramzy: membersihkan RAM...",
                 "Ramzy: freeing RAM...", "Ramzy: liberando RAM..."), Toast.LENGTH_SHORT).show();
@@ -55,7 +68,8 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
             String msg;
             try {
                 boolean cool = prefs.coolMode();
-                BoostEngine.Result res = BoostEngine.run(ctx, prefs, null, cool,
+                // Widget = manual atas ketuk: deep, fg terdeteksi dilindungi.
+                BoostEngine.Result res = BoostEngine.runManual(ctx, prefs, null, cool,
                         prefs.boostThresholdKb(), true);
                 long freedMb = res.freedBytes > 0 ? res.freedBytes / (1024L * 1024L) : 0L;
                 prefs.setStr("widget_freed_mb", String.valueOf(freedMb));
@@ -70,11 +84,19 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
                 prefs.set("widget_boosting", false);
             }
             final String toastMsg = msg;
-            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                Toast.makeText(ctx, toastMsg, Toast.LENGTH_LONG).show();
-                updateAll(ctx);
-                pending.finish();
-            });
+            try {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    try {
+                        Toast.makeText(ctx, toastMsg, Toast.LENGTH_LONG).show();
+                        updateAll(ctx);
+                    } catch (Throwable ignored) { }
+                });
+            } catch (Throwable ignored) {
+            } finally {
+                // finish() di finally (v4.19.4): toast/post gagal pun
+                // PendingResult tetap ditutup, proses tidak digantung.
+                try { pending.finish(); } catch (Throwable ignored) { }
+            }
         }, "ramzy-widget-boost").start();
     }
 
@@ -113,7 +135,7 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
         v.setTextViewText(R.id.widget_percent, r.percent + "%");
         v.setProgressBar(R.id.widget_bar, 100, r.percent, false);
 
-        boolean boosting = prefs.get("widget_boosting", false);
+        boolean boosting = widgetBoosting(prefs);
         v.setTextViewText(R.id.widget_boost_text, boosting
                 ? Ui.tr3(prefs, "Membersihkan...", "Boosting...", "Optimizando...")
                 : "Boost");
@@ -148,7 +170,28 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
      * aproksimasi fill hampir opak (alpha 242) + sheen atas + rim terang +
      * glow aksen sudut, tetap terbaca di wallpaper apa pun.
      */
-    private static android.graphics.Bitmap bgBitmap() {
+    // Cache bitmap latar/pil per tema (v4.19.2): digambar ulang hanya bila
+    // palet/terang-gelap/glass berubah, bukan tiap updateAll/boost.
+    private static android.graphics.Bitmap cachedBg;
+    private static android.graphics.Bitmap cachedPill;
+    private static String cachedBgKey;
+    private static String cachedPillKey;
+
+    private static String themeKey() {
+        return Ui.CARD + "|" + Ui.HAIRLINE + "|" + Ui.YELLOW + "|"
+                + Ui.DARK + "|" + Ui.GLASS_STYLE;
+    }
+
+    private static synchronized android.graphics.Bitmap bgBitmap() {
+        String key = themeKey();
+        if (cachedBg != null && key.equals(cachedBgKey)) return cachedBg;
+        android.graphics.Bitmap bmp = drawBgBitmap();
+        cachedBg = bmp;
+        cachedBgKey = key;
+        return bmp;
+    }
+
+    private static android.graphics.Bitmap drawBgBitmap() {
         int w = 720, h = 420;
         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
                 w, h, android.graphics.Bitmap.Config.ARGB_8888);
@@ -188,7 +231,16 @@ public class RamzyWidgetProvider extends AppWidgetProvider {
     }
 
     /** Pil tombol Boost warna aksen tema (glass: sheen tipis di atasnya). */
-    private static android.graphics.Bitmap pillBitmap(int accent) {
+    private static synchronized android.graphics.Bitmap pillBitmap(int accent) {
+        String key = accent + "|" + Ui.GLASS_STYLE;
+        if (cachedPill != null && key.equals(cachedPillKey)) return cachedPill;
+        android.graphics.Bitmap bmp = drawPillBitmap(accent);
+        cachedPill = bmp;
+        cachedPillKey = key;
+        return bmp;
+    }
+
+    private static android.graphics.Bitmap drawPillBitmap(int accent) {
         int w = 480, h = 132;
         android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(
                 w, h, android.graphics.Bitmap.Config.ARGB_8888);

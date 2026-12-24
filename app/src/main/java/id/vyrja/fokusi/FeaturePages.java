@@ -208,9 +208,9 @@ public final class FeaturePages {
                             + Sched.fmtClock(Sched.sessionUntil(p)) + ")"),
                     14, Ui.INK, 800));
             status.addView(note(a, a.tr3(
-                    "Aplikasi fokus dan whitelist tetap aman. Aplikasi lain ditutup berkala.",
-                    "Focus and whitelist apps stay safe. Other apps are closed periodically.",
-                    "Las apps de enfoque y lista blanca estan seguras. Las demas se cierran.")));
+                    "Aplikasi fokus dan whitelist tetap aman. Boost ringan berkala: maks 8 app latar ≥140MB.",
+                    "Focus and whitelist apps stay safe. Periodic light boost: up to 8 background apps ≥140MB.",
+                    "Apps de enfoque y lista blanca seguras. Boost ligero periodico: hasta 8 apps de fondo ≥140MB.")));
             body.addView(status);
             TextView stop = bigButton(a, a.tr3("Akhiri Sesi Sekarang",
                     "End Session Now", "Terminar sesion ahora"), Ui.RED, Color.WHITE);
@@ -260,9 +260,9 @@ public final class FeaturePages {
                     }
                 }));
                 TextView durNote = note(a, a.tr3(
-                        "Sesi " + dur[0] + " menit. Aplikasi fokus + whitelist tidak ditutup.",
-                        dur[0] + "-minute session. Focus + whitelist apps stay open.",
-                        "Sesion de " + dur[0] + " minutos. Enfoque + lista blanca quedan abiertas."));
+                        "Sesi " + dur[0] + " menit. Fokus + whitelist aman; ringan maks 8 app latar ≥140MB.",
+                        dur[0] + "-minute session. Focus + whitelist safe; light, up to 8 background apps ≥140MB.",
+                        "Sesion de " + dur[0] + " minutos. Enfoque + lista blanca seguras; ligero, hasta 8 apps ≥140MB."));
                 durNote.setPadding(0, 0, 0, Ui.dp(a, 4));
                 durHolder.addView(durNote);
             };
@@ -336,9 +336,9 @@ public final class FeaturePages {
         Ui.margins(warn, a, 0, 12, 0, 0);
         warn.addView(Ui.icon(a, Ui.I_ALERT, Ui.AMBER, 20));
         TextView warnText = Ui.text(a, a.tr3(
-                "Aplikasi lain yang terbuka akan ditutup. Simpan dulu pekerjaanmu di sana.",
-                "Other open apps will be closed. Save your work there first.",
-                "Las demas apps abiertas se cerraran. Guarda tu trabajo antes."),
+                "Boost ringan sesi: maks 8 app latar ≥140MB bisa dihentikan. Simpan dulu pekerjaanmu di sana.",
+                "Session light boost: up to 8 background apps ≥140MB may be stopped. Save your work there first.",
+                "Boost ligero de sesion: hasta 8 apps de fondo ≥140MB pueden detenerse. Guarda tu trabajo antes."),
                 12, Ui.INK, false);
         warnText.setPadding(Ui.dp(a, 12), 0, 0, 0);
         warn.addView(warnText, Ui.lpWeight(1));
@@ -355,13 +355,13 @@ public final class FeaturePages {
         }
         Dialogs.confirm(a, a.tr3("Sebelum mulai", "Before you start", "Antes de empezar"),
                 a.tr3(
-                        "Aplikasi lain yang terbuka akan ditutup.\n"
+                        "Boost ringan sesi: maks 8 app latar ≥140MB bisa dihentikan.\n"
                                 + "Pekerjaan yang belum disimpan di sana bisa hilang.\n"
                                 + "Aplikasi fokus + whitelist tetap aman.",
-                        "Other open apps will be closed.\n"
+                        "Session light boost: up to 8 background apps ≥140MB may be stopped.\n"
                                 + "Unsaved work there may be lost.\n"
                                 + "Focus + whitelist apps stay safe.",
-                        "Las demas apps abiertas se cerraran.\n"
+                        "Boost ligero de sesion: hasta 8 apps de fondo ≥140MB pueden detenerse.\n"
                                 + "El trabajo sin guardar puede perderse.\n"
                                 + "Enfoque + lista blanca estan seguras."),
                 a.tr3("Aktifkan", "Enable", "Activar"), () -> {
@@ -457,7 +457,10 @@ public final class FeaturePages {
                     a.tr3("Notifikasi ditahan selama aplikasi ini tampil.",
                             "Notifications held while this app is on screen.",
                             "Notificaciones retenidas mientras esta app esta en pantalla."),
-                    Profiles.dndOn(p, fp), v -> Profiles.setDnd(p, fp, v)));
+                    Profiles.dndOn(p, fp), v -> {
+                        Profiles.setDnd(p, fp, v);
+                        a.safeBg(() -> Profiles.reapplyIfActive(a, p, fp));
+                    }));
             String[] brightLabels = {a.tr3("Kecerahan: mati", "Brightness: off", "Brillo: no"),
                     "30%", "60%", "100%"};
             int cur = Profiles.brightPct(p, fp);
@@ -466,6 +469,7 @@ public final class FeaturePages {
                 int pct = name2.equals(brightLabels[0]) ? -1
                         : Integer.parseInt(name2.replace("%", ""));
                 Profiles.setBright(p, fp, pct);
+                a.safeBg(() -> Profiles.reapplyIfActive(a, p, fp));
             }));
             body.addView(card);
         }
@@ -474,6 +478,12 @@ public final class FeaturePages {
     // ================= Riwayat per aplikasi (3.1) =================
 
     static void buildHistoryPage(final MainActivity a, LinearLayout page) {
+        // Halaman Riwayat dibuka: baru sekarang alarm sampling per jam
+        // dipasang (v4.19.2), bukan sejak install.
+        if (!a.prefs.get("history_page_opened", false)) {
+            a.prefs.set("history_page_opened", true);
+            Sched.scheduleAll(a);
+        }
         page.addView(a.screenTitle(a.tr3("Riwayat", "History", "Historial")));
         LinearLayout chartCard = a.card(page, 20);
         chartCard.addView(Ui.textW(a, a.tr3("RAM & suhu 24 jam",
@@ -502,7 +512,7 @@ public final class FeaturePages {
         rankBox.addView(note(a, a.tr3("Memuat…", "Loading…", "Cargando…")));
         rankCard.addView(rankBox);
 
-        a.bg.execute(() -> {
+        a.safeBg(() -> {
             History.sample(a);
             final List<History.Sample> samples = History.readAll(a);
             if (!a.appsLoaded) {
@@ -732,7 +742,7 @@ public final class FeaturePages {
                     freeze ? a.tr3("Membekukan…", "Freezing…", "Congelando…")
                             : a.tr3("Mencairkan…", "Unfreezing…", "Descongelando…"),
                     "0/" + g.pkgs.size());
-            a.bg.execute(() -> {
+            a.safeBg(() -> {
                 int done = 0;
                 Set<String> keep = Apps.protectedPkgs(a, a.prefs, null);
                 for (String pkg : new ArrayList<>(g.pkgs)) {
@@ -890,7 +900,7 @@ public final class FeaturePages {
                     a.tr3("Cache semua aplikasi dipangkas. Data login dan berkasmu tidak disentuh.",
                             "All app caches are trimmed. Login data and your files stay untouched.",
                             "Se limpia el cache de todas las apps. Tus datos y archivos no se tocan."),
-                    () -> a.bg.execute(() -> {
+                    () -> a.safeBg(() -> {
                         boolean ok = Priv.trimCaches(a);
                         a.ui.post(() -> {
                             a.toast(ok ? a.tr3("Cache dibersihkan.", "Caches cleared.",
@@ -911,7 +921,7 @@ public final class FeaturePages {
         listBox.addView(note(a, a.tr3("Menghitung…", "Calculating…", "Calculando…")));
         listCard.addView(listBox);
 
-        a.bg.execute(() -> {
+        a.safeBg(() -> {
             final List<String[]> rows = storageRows(a);
             a.ui.post(() -> {
                 if (a.tab != MainActivity.TAB_MORE) return;
@@ -1138,7 +1148,7 @@ public final class FeaturePages {
                 if (c.pkg.equals(app.pkg) && c.type.equals("bucket")) cur = c.detail;
             }
             bucketHolder.addView(a.chipRow(PrivTools.BUCKETS, cur, name -> {
-                a.bg.execute(() -> {
+                a.safeBg(() -> {
                     boolean ok = PrivTools.setBucket(a, a.prefs, app.pkg, name);
                     a.ui.post(() -> {
                         a.toast(ok ? app.label + " → " + name
@@ -1155,7 +1165,7 @@ public final class FeaturePages {
                 a.tr3("Blokir jalan di latar", "Block background running",
                         "Bloquear ejecucion en fondo"),
                 "RUN_IN_BACKGROUND = ignore",
-                hasAppOpIgnore(a, app.pkg, "RUN_IN_BACKGROUND"), v -> a.bg.execute(() -> {
+                hasAppOpIgnore(a, app.pkg, "RUN_IN_BACKGROUND"), v -> a.safeBg(() -> {
                     boolean ok = PrivTools.setAppOp(a, a.prefs, app.pkg,
                             "RUN_IN_BACKGROUND", v ? "ignore" : "default");
                     if (ok) {
@@ -1170,7 +1180,7 @@ public final class FeaturePages {
         box.addView(a.toggleRow(
                 a.tr3("Blokir wakelock", "Block wakelock", "Bloquear wakelock"),
                 "WAKE_LOCK = ignore",
-                hasAppOpIgnore(a, app.pkg, "WAKE_LOCK"), v -> a.bg.execute(() -> {
+                hasAppOpIgnore(a, app.pkg, "WAKE_LOCK"), v -> a.safeBg(() -> {
                     boolean ok = PrivTools.setAppOp(a, a.prefs, app.pkg,
                             "WAKE_LOCK", v ? "ignore" : "default");
                     a.ui.post(() -> a.toast(ok
@@ -1180,7 +1190,7 @@ public final class FeaturePages {
                 })));
         TextView restore = bigButton(a, a.tr3("Pulihkan Aplikasi Ini",
                 "Restore This App", "Restaurar esta app"), Ui.TINT_MINT, Ui.GREEN);
-        restore.setOnClickListener(v -> a.bg.execute(() -> {
+        restore.setOnClickListener(v -> a.safeBg(() -> {
             boolean ok = PrivTools.restoreApp(a, a.prefs, app.pkg);
             a.ui.post(() -> {
                 a.toast(ok ? a.tr3("Dipulihkan ke normal.", "Restored to normal.",
@@ -1210,7 +1220,7 @@ public final class FeaturePages {
                 a.tr3("Bucket semua aplikasi kembali aktif, izin latar kembali default, profil DND/kecerahan dikembalikan. Whitelist dan daftar fokus tidak berubah.",
                         "All app buckets return to active, background permissions return to default, DND/brightness profiles are restored. Whitelist and focus list stay unchanged.",
                         "Todos los buckets vuelven a active, permisos de fondo a default, perfiles DND/brillo restaurados. Lista blanca y enfoque no cambian."),
-                () -> a.bg.execute(() -> {
+                () -> a.safeBg(() -> {
                     int n = PrivTools.restoreAllEffects(a, a.prefs);
                     a.ui.post(() -> {
                         a.toast(n > 0

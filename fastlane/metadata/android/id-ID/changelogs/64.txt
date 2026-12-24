@@ -1,0 +1,1 @@
+Perbaikan crash confetti sesudah Boost. Boost otomatis/berkala sekarang ringan nyata: maks 8 aplikasi latar besar (≥140 MB), tanpa kill-all/trim-caches, jadi gaming stabil tanpa stutter berkala. Deep boost hanya manual. Aplikasi di layar tidak disentuh (fail-closed). Label hasil jujur.

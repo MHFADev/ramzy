@@ -1,0 +1,1 @@
+Fixed confetti crash after Boost. Automatic/periodic boost is now genuinely light: at most 8 large background apps (≥140 MB), no kill-all/trim-caches, so gaming stays stable without periodic stutter. Deep boost is manual only. The foreground app is never touched (fail-closed). Honest result labels.

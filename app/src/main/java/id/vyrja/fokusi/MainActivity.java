@@ -53,7 +53,53 @@ public class MainActivity extends Activity {
     Prefs prefs;
     final ExecutorService bg = Executors.newSingleThreadExecutor();
     private final ExecutorService iconExec = Executors.newFixedThreadPool(3);
-    final Handler ui = new Handler(Looper.getMainLooper());
+    // Executor update terpisah: unduh update tidak memblokir boost manual.
+    private final ExecutorService updateExec = Executors.newSingleThreadExecutor();
+    private Shizuku.OnRequestPermissionResultListener shizukuListener;
+
+    /** Guard terpusat: semua callback UI hanya jalan bila activity hidup. */
+    boolean alive() { return !isFinishing() && !isDestroyed(); }
+
+    /** Wrapper anti RejectedExecutionException sesudah onDestroy. */
+    void safeBg(Runnable r) {
+        try { bg.execute(r); } catch (Throwable ignored) { }
+    }
+
+    void safeIcon(Runnable r) {
+        try { iconExec.execute(r); } catch (Throwable ignored) { }
+    }
+
+    void safeUpdate(Runnable r) {
+        try { updateExec.execute(r); } catch (Throwable ignored) { }
+    }
+
+    /** Override terpusat: semua startActivity MainActivity (termasuk dari
+     *  FeaturePages/Dialogs callback) aman dari ActivityNotFoundException
+     *  (pengaturan OEM/app tujuan tidak ada) — diam, bukan crash. */
+    @Override public void startActivity(Intent intent) {
+        if (!alive()) return;
+        try {
+            super.startActivity(intent);
+        } catch (android.content.ActivityNotFoundException ignored) {
+        }
+    }
+
+    @Override public void startActivityForResult(Intent intent, int requestCode) {
+        if (!alive()) return;
+        try {
+            super.startActivityForResult(intent, requestCode);
+        } catch (android.content.ActivityNotFoundException ignored) {
+        }
+    }
+
+    // Handler UI terpusat: post/postDelayed otomatis ter-guard alive()
+    // saat callback benar-benar dieksekusi (v4.19.3).
+    final Handler ui = new Handler(Looper.getMainLooper()) {
+        @Override public void dispatchMessage(android.os.Message msg) {
+            if (!alive()) return;
+            super.dispatchMessage(msg);
+        }
+    };
 
     private FrameLayout rootStack;
     private Ui.AmbientBgView ambientBg;
@@ -62,7 +108,6 @@ public class MainActivity extends Activity {
     private Ui.LiquidNavBar navBar;
     int tab = TAB_DASH;
     private int onboardStep = 0;
-    private long lastUpdateCheckMs = 0;
 
     List<Apps.App> apps = new ArrayList<>();
     boolean appsLoaded = false;
@@ -92,6 +137,7 @@ public class MainActivity extends Activity {
     // Smart Guard tiap 15 dtk. Dulu 1,5 dtk di SEMUA tab + baca baterai tiap tick.
     private final Runnable refresher = new Runnable() {
         @Override public void run() {
+            if (!alive()) return;
             try {
                 if (tab == TAB_DASH) updateDashboardRam();
                 smartGuardTick();
@@ -122,21 +168,24 @@ public class MainActivity extends Activity {
         }, 900);
         try { showSplashAndOnboarding(false); } catch (Throwable ignored) { }
 
-        // Listener izin Shizuku
+        // Listener izin Shizuku: disimpan di field, dilepas onDestroy.
         try {
-            Shizuku.addRequestPermissionResultListener((code, result) -> {
-                if (code == REQ_SHIZUKU) {
+            shizukuListener = (code, result) -> {
+                if (code != REQ_SHIZUKU || !alive()) return;
+                ui.post(() -> {
+                    if (!alive()) return;
                     toast(result == PackageManager.PERMISSION_GRANTED
                             ? "Shizuku terhubung. Kontrol penuh siap!"
                             : "Izin Shizuku ditolak.");
                     reloadApps();
                     showTab(tab);
-                }
-            });
+                });
+            };
+            Shizuku.addRequestPermissionResultListener(shizukuListener);
         } catch (Throwable ignored) { }
 
         // Cek root di latar (mungkin memicu prompt Magisk sekali).
-        bg.execute(() -> {
+        safeBg(() -> {
             try { Priv.hasRoot(false); } catch (Throwable ignored) { }
             ui.post(() -> { if (tab == TAB_DASH) showTab(tab); });
         });
@@ -145,7 +194,7 @@ public class MainActivity extends Activity {
             if (sp != null && !prefs.whitelist().contains(sp)) prefs.toggleWhitelist(sp);
         } catch (Throwable ignored) { }
         reloadApps();
-        bg.execute(() -> { try { History.sample(this); } catch (Throwable ignored) { } });
+        safeBg(() -> { try { History.sample(this); } catch (Throwable ignored) { } });
     }
 
     @Override protected void onNewIntent(Intent intent) {
@@ -184,12 +233,8 @@ public class MainActivity extends Activity {
         super.onResume();
         syncFocusStatus();
         try { RamzyWidgetProvider.updateAll(this); } catch (Throwable ignored) { }
-        // Cek update realtime: tiap aplikasi kembali ke depan (maks 1x/menit)
-        long nowMs = System.currentTimeMillis();
-        if (nowMs - lastUpdateCheckMs > 60_000) {
-            lastUpdateCheckMs = nowMs;
-            ui.postDelayed(() -> checkForUpdate(false), 600);
-        }
+        // Cek update otomatis ter-throttle 6 jam di checkForUpdate.
+        ui.postDelayed(() -> checkForUpdate(false), 600);
         ui.removeCallbacks(refresher);
         ui.post(refresher);
         if (splashOverlay != null && introPermRefresh != null) introPermRefresh.run();
@@ -198,8 +243,23 @@ public class MainActivity extends Activity {
         // jalankan pembersihan penuhnya sekarang.
         if (prefs.bootPending() && prefs.bootOptimize() && Priv.fullControl(this)) {
             prefs.setBootPending(false);
-            toast("Shizuku siap — menjalankan optimasi RAM setelah restart...");
-            boostNow(null);
+            // Event otomatis (bukan ketuk boost): ringan saja. keepPkg
+            // null — paket Ramzy bukan bukti foreground (fail-closed);
+            // seluruh focusApps dilindungi sebagai extraKeep.
+            safeBg(() -> {
+                try {
+                    BoostEngine.Result res = BoostEngine.runAutoLight(
+                            this, prefs, null,
+                            prefs.boostThresholdKb(), true, prefs.focusApps());
+                    if (res.report != null && res.report.stopped > 0) {
+                        ui.post(() -> toast(tr3(
+                                "Optimasi ringan setelah restart: ",
+                                "Light post-restart boost: ",
+                                "Boost ligero tras reinicio: ")
+                                + BoostEngine.resultText(prefs, res)));
+                    }
+                } catch (Throwable ignored) { }
+            });
         }
     }
 
@@ -242,34 +302,48 @@ public class MainActivity extends Activity {
      *  sudah mati (dibunuh sistem/user), status di aplikasi ikut mati. */
     private long lastSmartBoostAt = 0;
     private long lastSmartCheckAt = 0;
-    /** Smart Guard: RAM kritis (>85%) -> boost otomatis, cooldown 5 menit. */
+    private boolean smartPressureArmed = true;
+    /**
+     * Smart Guard (v4.19.3): RAM >=88% boost RINGAN cooldown 5 menit +
+     * hysteresis (re-arm di bawah 80%); >=70% soft ringan. Tanpa toast/
+     * statistik bila 0 target. Deep hanya manual dashboard/tile/widget.
+     */
     private void smartGuardTick() {
         try {
-            if (!prefs.autoBoostCritical()) return;
+            if (!alive() || !prefs.autoBoostCritical()) return;
             long now = System.currentTimeMillis();
             if (now - lastSmartCheckAt < 20_000L) return;
             lastSmartCheckAt = now;
-            if (now - lastSmartBoostAt < 5 * 60_000L) return;
             Ram r = Ram.read(this);
-            if (r != null && Priv.fullControl(this)) {
-                if (r.percent >= 85) {
-                    lastSmartBoostAt = now;
-                    toast(tr3(
-                            "Smart Guard: RAM " + r.percent + "% kritis — boost otomatis",
-                            "Smart Guard: RAM " + r.percent + "% critical — auto boost",
-                            "Smart Guard: RAM " + r.percent + "% critica — boost auto"));
-                    boostNow(null);
-                } else if (r.percent >= 70 && splashOverlay == null
-                        && now - lastSmartBoostAt >= 3 * 60_000L) {
-                    // Soft boost hog >=140MB lewat mesin yang sama (perlindungan penuh).
-                    lastSmartBoostAt = now;
-                    bg.execute(() -> {
-                        try {
-                            BoostEngine.run(this, prefs, null, false, 140L * 1024L, false);
-                        } catch (Throwable ignored) { }
-                    });
-                }
-            }
+            if (r == null) return;
+            if (r.percent < 80) smartPressureArmed = true;
+            if (!Priv.fullControl(this) || splashOverlay != null) return;
+            boolean critical = r.percent >= 88 && smartPressureArmed
+                    && now - lastSmartBoostAt >= 5 * 60_000L;
+            boolean soft = !critical && r.percent >= 70
+                    && now - lastSmartBoostAt >= 5 * 60_000L;
+            if (!critical && !soft) return;
+            if (critical) smartPressureArmed = false;
+            lastSmartBoostAt = now;
+            final int pct = r.percent;
+            safeBg(() -> {
+                try {
+                    // Smart Guard: keepPkg null (bukan bukti foreground,
+                    // fail-closed), focusApps = extraKeep.
+                    BoostEngine.Result res = BoostEngine.runAutoLight(
+                            this, prefs, null,
+                            BoostEngine.LIGHT_MIN_THRESHOLD_KB, false,
+                            prefs.focusApps());
+                    if (res.targets > 0 && res.report != null
+                            && res.report.stopped > 0) {
+                        ui.post(() -> toast(tr3(
+                                "Smart Guard: RAM " + pct + "% — ",
+                                "Smart Guard: RAM " + pct + "% — ",
+                                "Smart Guard: RAM " + pct + "% — ")
+                                + BoostEngine.resultText(prefs, res)));
+                    }
+                } catch (Throwable ignored) { }
+            });
         } catch (Throwable ignored) { }
     }
 
@@ -308,7 +382,13 @@ public class MainActivity extends Activity {
     }
 
     private void showConfetti() {
-        if (rootStack == null) return;
+        // Dipanggil dari callback worker sesudah boost: sentuhan View WAJIB
+        // di UI thread (crash 2026-12-24 CalledFromWrongThreadException).
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(this::showConfetti);
+            return;
+        }
+        if (rootStack == null || isFinishing() || isDestroyed()) return;
         Ui.ConfettiView cv = new Ui.ConfettiView(this);
         rootStack.addView(cv, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -561,10 +641,21 @@ public class MainActivity extends Activity {
     }
 
     void toast(String s) {
+        // Aman dipanggil dari thread mana pun (callback worker boost dll).
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(() -> toast(s));
+            return;
+        }
+        if (isFinishing() || isDestroyed()) return;
         Toast.makeText(this, Lang.tr(prefs, s), Toast.LENGTH_LONG).show();
     }
 
     void confirm(String title, String msg, Runnable onYes) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            ui.post(() -> confirm(title, msg, onYes));
+            return;
+        }
+        if (isFinishing() || isDestroyed()) return;
         Dialogs.confirm(this, Lang.tr(prefs, title), Lang.tr(prefs, msg),
                 tr3("Ya, lanjut", "Continue", "Continuar"), onYes,
                 tr3("Batal", "Cancel", "Cancelar"));
@@ -621,7 +712,7 @@ public class MainActivity extends Activity {
             iv.setBackground(Ui.rounded(tint, 12, this));
             iv.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
             final android.content.Context appCtx = getApplicationContext();
-            iconExec.execute(() -> {
+            safeIcon(() -> {
                 try {
                     final android.graphics.drawable.Drawable d = a.icon(appCtx);
                     if (d != null) {
@@ -743,7 +834,7 @@ public class MainActivity extends Activity {
             return;
         }
         reloadingApps = true;
-        bg.execute(() -> {
+        safeBg(() -> {
             try {
                 List<Apps.App> loaded = Apps.loadAllCached(this, forceRefresh);
                 boolean haveRam = false;
@@ -1150,9 +1241,18 @@ public class MainActivity extends Activity {
         seeAll.setOnClickListener(v -> showTab(TAB_TASK));
         hTop.addView(seeAll);
         c.addView(hTop);
-        if (!appsLoaded || !ramKnown) {
+        if (!appsLoaded) {
             c.addView(Ui.text(this, tr3("Memuat data aplikasi…", "Loading app data…",
                     "Cargando datos…"), 13, Ui.SUB, false));
+            return;
+        }
+        if (!ramKnown) {
+            // Non-Root: RAM per-app tak terlihat, jangan pura-pura memuat.
+            c.addView(Ui.text(this, tr3(
+                    "RAM per-app tak terlihat di mode Non-Root. Aktifkan Shizuku/root untuk data nyata.",
+                    "Per-app RAM is not visible in Non-Root mode. Enable Shizuku/root for real data.",
+                    "RAM por app no visible sin root. Activa Shizuku/root para datos reales."),
+                    13, Ui.SUB, false));
             return;
         }
         List<Apps.App> hogs = new ArrayList<>();
@@ -1297,7 +1397,7 @@ public class MainActivity extends Activity {
             return;
         }
         toast("Memangkas cache semua aplikasi...");
-        bg.execute(() -> {
+        safeBg(() -> {
             boolean ok = false;
             try { ok = Priv.trimCaches(this); } catch (Throwable ignored) { }
             final boolean done = ok;
@@ -1311,7 +1411,7 @@ public class MainActivity extends Activity {
         String[] known = {"com.whatsapp", "org.telegram.messenger", "com.instagram.android",
                 "com.facebook.orca", "com.discord", "jp.naver.line.android",
                 "com.google.android.deskclock", "com.spotify.music", "com.google.android.gm"};
-        bg.execute(() -> {
+        safeBg(() -> {
             int added = 0;
             Set<String> wl = prefs.whitelist();
             for (String pkg : known) {
@@ -1409,19 +1509,39 @@ public class MainActivity extends Activity {
         if (prefs.focusServiceOn()) FocusService.start(this, null);
     }
 
-    /** Boost manual: pilihan Boost Cepat atau Boost Maksimal + Mode Dingin (Root & Non-Root). */
+    /** Boost manual: pilihan Boost Cepat atau Boost Maksimal + Mode Dingin.
+     *  Non-Root jujur (v4.19.4): RAM per-app tak terlihat di Android
+     *  modern, boost bisa 0 target — jangan menjanjikan hentikan
+     *  background/pangkas cache seolah kontrol penuh. */
     void boostNow(String keepPkg) {
         Ram r = Ram.read(this);
         float t = batteryTempC();
-        String mode = Priv.hasRoot() ? "Root" : (Priv.fullControl(this) ? "Shizuku / ADB" : "Non-Root");
-        String info = "Mode aktif: " + mode
-                + "\nRAM: " + r.percent + "% (" + Ram.gb(r.availBytes) + " bebas)"
-                + (t > 0 ? "\nSuhu Baterai: " + String.format(Locale.ROOT, "%.1f°C", t) : "")
-                + "\n\n• Boost + Dinginkan: hentikan background, pangkas cache, aktifkan Mode Dingin & standby hemat."
-                + "\n• Boost Performa: bebaskan RAM maksimal untuk gaming/multitasking."
-                + "\nWhitelist, keyboard, launcher & Shizuku tetap aman.";
+        boolean full = Priv.fullControl(this);
+        String mode = Priv.hasRoot() ? "Root" : (full ? "Shizuku / ADB" : "Non-Root");
+        String head = tr3("Mode aktif: ", "Active mode: ", "Modo activo: ") + mode
+                + "\nRAM: " + r.percent + "% (" + Ram.gb(r.availBytes) + " "
+                + tr3("bebas", "free", "libre") + ")"
+                + (t > 0 ? "\n" + tr3("Suhu Baterai: ", "Battery temp: ",
+                        "Temperatura: ")
+                        + String.format(Locale.ROOT, "%.1f°C", t) : "");
+        String info = head + (full
+                ? tr3("\n\n• Boost + Dinginkan: hentikan background, pangkas cache, aktifkan Mode Dingin & standby hemat."
+                                + "\n• Boost Performa: bebaskan RAM maksimal untuk gaming/multitasking."
+                                + "\nWhitelist, keyboard, launcher & Shizuku tetap aman.",
+                        "\n\n• Boost + Cool: stop background apps, trim caches, enable Cool Mode & power-saving standby."
+                                + "\n• Performance Boost: free maximum RAM for gaming/multitasking."
+                                + "\nWhitelist, keyboard, launcher & Shizuku stay safe.",
+                        "\n\n• Boost + Enfriar: detiene fondo, recorta cache, activa Modo Frio y espera de ahorro."
+                                + "\n• Boost de rendimiento: libera RAM maxima para jugar/multitarea."
+                                + "\nLista blanca, teclado, lanzador y Shizuku estan seguros.")
+                : tr3("\n\nMode Non-Root: RAM per-app tak terlihat di Android modern, jadi boost bisa 0 target dan tidak bisa force-stop/trim-cache seperti Shizuku/root."
+                                + "\nAktifkan Shizuku/root untuk boost nyata. Whitelist, keyboard & launcher tetap aman.",
+                        "\n\nNon-Root mode: per-app RAM is not visible on modern Android, so boost may find 0 targets and cannot force-stop/trim caches like Shizuku/root."
+                                + "\nEnable Shizuku/root for a real boost. Whitelist, keyboard & launcher stay safe.",
+                        "\n\nModo sin root: la RAM por app no es visible en Android moderno, el boost puede dar 0 objetivos y no puede forzar cierre/limpiar cache como Shizuku/root."
+                                + "\nActiva Shizuku/root para un boost real. Lista blanca, teclado y lanzador estan seguros."));
         Dialogs.message(this, Lang.tr(prefs, "Boost & Pendingin HP"),
-                Lang.tr(prefs, info),
+                info,
                 new Dialogs.Btn(Lang.tr(prefs, "Boost + Dinginkan"),
                         Dialogs.PRIMARY, () -> doBoost(keepPkg, true)),
                 new Dialogs.Btn(Lang.tr(prefs, "Boost Performa"),
@@ -1434,18 +1554,25 @@ public class MainActivity extends Activity {
     }
 
     private void doBoost(String keepPkg, boolean coolMode) {
+        if (!alive()) return;
         toast(coolMode ? "Boosting & mendinginkan HP..." : "Boosting maksimal...");
         if (coolMode) prefs.set("cool_mode", true);
-        bg.execute(() -> {
+        safeBg(() -> {
+          try {
             float tempBefore = batteryTempC();
             // Mesin yang sama dengan widget/tile/Focus: target hanya yang
             // benar-benar berjalan, terurut RAM terbesar, perlindungan penuh,
             // dan angka bebas = selisih availMem terukur (bukan jumlah PSS).
             long threshold = coolMode ? 0L : prefs.boostThresholdKb();
-            BoostEngine.Result res = BoostEngine.run(this, prefs, keepPkg, coolMode, threshold, true);
+            // Dashboard manual atas ketuk: deep, fg terdeteksi dilindungi.
+            BoostEngine.Result res = BoostEngine.runManual(
+                    this, prefs, keepPkg, coolMode, threshold, true);
             Priv.BoostReport rep = res.report;
+            if (rep == null) return;
             RamzyWidgetProvider.updateAll(this);
-            showConfetti();
+            // Confetti HANYA bila ada yang benar-benar dihentikan;
+            // skipped/0 target/shell gagal tidak dirayakan (v4.19.4).
+            if (!res.skipped && rep.stopped > 0) showConfetti();
             String log = (coolMode ? "Boost & Dingin" : "Boost") + " [" + rep.modeLabel + "]: "
                     + BoostEngine.resultText(prefs, res)
                     + (rep.retried > 0 ? tr3(" • " + rep.retried + " bandel di-retry",
@@ -1471,6 +1598,7 @@ public class MainActivity extends Activity {
                     }
                 }
             });
+          } catch (Throwable ignored) { }
         });
     }
 
@@ -1618,7 +1746,7 @@ public class MainActivity extends Activity {
                 iv.setBackground(Ui.rounded(Ui.TINT_GREY, 10, this));
                 final android.content.Context appCtx = getApplicationContext();
                 // Muat ikon di pool khusus agar tidak tertahan tugas berat bg executor
-                iconExec.execute(() -> {
+                safeIcon(() -> {
                     try {
                         final android.graphics.drawable.Drawable d = a.icon(appCtx);
                         if (d != null) {
@@ -1890,10 +2018,11 @@ public class MainActivity extends Activity {
 
     private void endTask(Apps.App a) {
         toast("Menghentikan " + a.label + "...");
-        bg.execute(() -> {
+        safeBg(() -> {
           try {
             boolean dead = Priv.forceStopVerified(this, a.pkg);
             if (prefs.autoRestrict()) Priv.restrictBackground(this, a.pkg);
+            Apps.invalidateRamCache(); // End Task: buang cache dumpsys basi
             ui.post(() -> {
                 if (dead) {
                     toast(a.label + " benar-benar berhenti — RAM dibebaskan.");
@@ -1921,7 +2050,7 @@ public class MainActivity extends Activity {
         confirm(freeze ? "Bekukan " + a.label + "?" : "Cairkan " + a.label + "?",
                 freeze ? "Aplikasi dibekukan total: tidak bisa berjalan, tidak makan RAM, dan ikonnya hilang dari launcher sampai dicairkan lagi di sini."
                         : "Aplikasi akan diaktifkan kembali seperti semula.",
-                () -> bg.execute(() -> {
+                () -> safeBg(() -> {
                     boolean ok = false;
                     try { ok = Priv.freeze(this, a.pkg, freeze); } catch (Throwable ignored) { }
                     final boolean done = ok;
@@ -2077,7 +2206,7 @@ public class MainActivity extends Activity {
             return;
         }
         toast(dpi == 0 ? "Mengembalikan layar ke bawaan..." : "Menerapkan DPI " + dpi + "...");
-        bg.execute(() -> {
+        safeBg(() -> {
             String cmd = dpi == 0
                     ? "wm density reset; wm size reset; echo RAMZY_OK"
                     : (w > 0 && h > 0)
@@ -2602,7 +2731,7 @@ public class MainActivity extends Activity {
 
     private String displayVersion() {
         String v = myVersionName();
-        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.18.0" : v;
+        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.19.4" : v;
     }
 
     private void showSplashAndOnboarding(boolean forceOnboarding) {
@@ -3043,15 +3172,15 @@ public class MainActivity extends Activity {
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
     private String changelogNow() {
-        return tr3("- Redesign UI penuh: Home ringkas satu tombol Boost, Lainnya dan Pengaturan list berkelompok, spacing dan tipografi konsisten\n"
-                + "- Perbaikan crash saat aplikasi dibuka di v4.19.0 (switch Focus di Home)\n"
-                + "- Popup custom mengikuti tema, widget ikut warna tema. Data dan whitelist utuh, install timpa aman",
-                "- Full UI redesign: tidy Home with one Boost button, grouped More and Settings lists, consistent spacing and typography\n"
-                + "- Fixed the v4.19.0 crash on app open (Focus switch on Home)\n"
-                + "- Theme-aware custom popups, widget follows theme color. Data and whitelist preserved",
-                "- Rediseno completo: Inicio ordenado con un boton Boost, listas agrupadas en Mas y Ajustes, espaciado y tipografia consistentes\n"
-                + "- Corregido el cierre al abrir en v4.19.0 (interruptor de Enfoque en Inicio)\n"
-                + "- Popups personalizados segun tema, widget sigue el color del tema. Datos intactos");
+        return tr3("- Boost otomatis fail-closed sungguhan: foreground tak diketahui = dilewati, tanpa fallback basi\n"
+                + "- Semua boost otomatis melindungi aplikasi fokus, media yang sedang diputar, dan VPN aktif\n"
+                + "- Non-Root jujur 0 target bila RAM per-app tak terlihat; label shell gagal tampil apa adanya. Data dan whitelist utuh",
+                "- Auto boost is truly fail-closed: unknown foreground = skipped, no stale fallback\n"
+                + "- All auto boosts protect focus apps, playing media, and the active VPN\n"
+                + "- Non-Root honestly reports 0 targets when per-app RAM is invisible; shell-failed labels show as-is. Data preserved",
+                "- Boost automatico fail-closed real: primer plano desconocido = omitido, sin respaldo obsoleto\n"
+                + "- Todo boost automatico protege apps de enfoque, media en reproduccion y VPN activa\n"
+                + "- Sin root informa 0 objetivos si la RAM por app no es visible; etiqueta de shell fallido visible. Datos intactos");
     }
 
     private volatile boolean updateDownloading = false;
@@ -3078,7 +3207,7 @@ public class MainActivity extends Activity {
 
     /** Hapus berkas APK update dari direktori internal bila versi sudah terpasang atau kedaluwarsa. */
     private void cleanupStaleUpdateApks() {
-        bg.execute(() -> {
+        safeBg(() -> {
             try {
                 java.io.File dir = new java.io.File(getFilesDir(), "updates");
                 if (!dir.exists() || !dir.isDirectory()) return;
@@ -3193,9 +3322,15 @@ public class MainActivity extends Activity {
     }
 
     void checkForUpdate(boolean manual) {
+        if (!alive()) return;
         if (!manual && !prefs.get("auto_update_check", true)) return;
+        if (!manual) {
+            long last = prefs.getLong("update_last_check_ms", 0L);
+            if (System.currentTimeMillis() - last < 6 * 3600_000L) return;
+            prefs.setLong("update_last_check_ms", System.currentTimeMillis());
+        }
         if (manual) toast("Memeriksa update terbaru…");
-        bg.execute(() -> {
+        safeUpdate(() -> {
             String body = null;
             try {
                 java.net.HttpURLConnection c = (java.net.HttpURLConnection)
@@ -3477,7 +3612,7 @@ public class MainActivity extends Activity {
         updateDownloading = true;
         updateCancelRequested = false;
 
-        bg.execute(() -> {
+        safeUpdate(() -> {
             java.io.File tmpFile = new java.io.File(outFile.getParentFile(), outFile.getName() + ".part");
             try {
                 // Ikuti redirect HTTP/HTTPS (GitHub Releases -> CDN)
@@ -3745,7 +3880,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- Private DNS multi-host + failover ----------
     // ================= Focus Mode =================
 
     private void buildFocus(LinearLayout page) {
@@ -3777,11 +3911,11 @@ public class MainActivity extends Activity {
         String active = prefs.activeFocus();
         TextView heroSub = Ui.text(this, sessionActive
                 ? tr3("Berakhir " + Sched.fmtClock(Sched.sessionUntil(prefs))
-                                + " • aplikasi lain ditutup",
+                                + " • ringan maks 8 app ≥140MB",
                         "Ends " + Sched.fmtClock(Sched.sessionUntil(prefs))
-                                + " • other apps closed",
+                                + " • light, up to 8 apps ≥140MB",
                         "Termina " + Sched.fmtClock(Sched.sessionUntil(prefs))
-                                + " • otras apps cerradas")
+                                + " • ligero, hasta 8 apps ≥140MB")
                 : !active.isEmpty()
                 ? "Menjaga: " + Apps.labelOf(this, active)
                 : focusedCount + " aplikasi fokus • profil " + prefs.boostProfileName(),
@@ -3842,7 +3976,7 @@ public class MainActivity extends Activity {
                 "Tutup aplikasi fokus otomatis setelah kamu keluar.",
                 prefs.killOnExit(), v -> prefs.set("kill_on_exit", v)));
         mainBody.addView(toggleRow("Pembersihan Berkala",
-                "Ulangi pembersihan tiap ±75 detik selama sesi fokus.",
+                "Pembersihan ringan tiap 5 menit selama aplikasi fokus tampil (maks 8 app latar besar).",
                 prefs.periodicBoost(), v -> prefs.set("periodic_boost", v)));
         LinearLayout profileCol = Ui.col(this);
         profileCol.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 4));
@@ -4121,7 +4255,7 @@ public class MainActivity extends Activity {
                     13, Ui.SUB, false));
             if (!privacyLoading) {
                 privacyLoading = true;
-                bg.execute(() -> {
+                safeBg(() -> {
                     List<String[]> rows = new ArrayList<>();
                     try {
                         android.content.pm.PackageManager pm = getPackageManager();
@@ -4259,7 +4393,7 @@ public class MainActivity extends Activity {
                                             + " will be revoked. The app may ask again when opened.",
                                     "Se revocaran camara/microfono/ubicacion de " + r[0]
                                             + ". La app puede pedirlos de nuevo."),
-                            () -> bg.execute(() -> {
+                            () -> safeBg(() -> {
                                 int done = 0;
                                 if (r.length > 3 && !r[3].isEmpty()) {
                                     for (String perm : r[3].split(",")) {
@@ -4328,18 +4462,18 @@ public class MainActivity extends Activity {
 
     private void runScan() {
         toast("Memindai aplikasi…");
-        bg.execute(() -> {
+        safeBg(() -> {
             List<Apps.App> loaded = Apps.loadAll(this);
             Apps.fillRam(this, loaded);
             for (Apps.App a : loaded) Apps.scoreRisk(this, a);
             Apps.sortByRam(loaded);
             int susp = 0;
             List<String> toKill = new ArrayList<>();
-            Set<String> wl = prefs.whitelist();
+            Set<String> keep = Apps.protectedPkgs(this, prefs, getPackageName());
             for (Apps.App a : loaded) {
                 if (a.suspicious()) {
                     susp++;
-                    if (prefs.autoKillSuspicious() && a.running && !wl.contains(a.pkg)) {
+                    if (prefs.autoKillSuspicious() && a.running && !keep.contains(a.pkg)) {
                         toKill.add(a.pkg);
                     }
                 }
@@ -4461,7 +4595,7 @@ public class MainActivity extends Activity {
         Ui.margins(listWrap, this, 0, 12, 0, 0);
         listWrap.addView(Ui.text(this, "Memuat aplikasi sistem...", 13, Ui.SUB, false));
         page.addView(listWrap);
-        bg.execute(() -> {
+        safeBg(() -> {
             java.util.List<android.content.pm.ApplicationInfo> all =
                     getPackageManager().getInstalledApplications(0);
             java.util.List<Object[]> rows = new java.util.ArrayList<>();
@@ -4514,7 +4648,7 @@ public class MainActivity extends Activity {
                                 pkg + " akan dihapus untuk akunmu (tanpa root via Shizuku). "
                                 + "Bisa dipulihkan nanti dari tombol Pulihkan. "
                                 + "Pastikan ini bukan aplikasi yang kamu pakai.",
-                                () -> bg.execute(() -> {
+                                () -> safeBg(() -> {
                                     boolean ok = Priv.uninstallForUser(this, pkg);
                                     ui.post(() -> {
                                         toast(ok ? label + " terhapus. Storage lega!"
@@ -4528,7 +4662,7 @@ public class MainActivity extends Activity {
                                     + "(backup otomatis ke /sdcard/RamzyBackup). "
                                     + "Tanpa root ini tidak bisa permanen — batas Android. "
                                     + "Yakin aplikasi ini tidak dipakai sistem?",
-                                    () -> bg.execute(() -> {
+                                    () -> safeBg(() -> {
                                         String src = null;
                                         try { src = getPackageManager()
                                                 .getApplicationInfo(pkg, 0).sourceDir; }
@@ -4545,7 +4679,7 @@ public class MainActivity extends Activity {
                         row.addView(del);
                         TextView res = Ui.pillButton(this, "Pulihkan", Ui.TINT_GREY, Ui.INK, 12f);
                         Ui.margins(res, this, 8, 0, 0, 0);
-                        res.setOnClickListener(v -> bg.execute(() -> {
+                        res.setOnClickListener(v -> safeBg(() -> {
                             boolean ok = Priv.restoreForUser(this, pkg);
                             ui.post(() -> toast(ok ? label + " dipulihkan." : "Gagal memulihkan."));
                         }));
@@ -4791,10 +4925,10 @@ public class MainActivity extends Activity {
                 "Panas saat ngecas biasanya dari aplikasi background yang tetap kerja + "
                 + "cas cepat. Ramzy tidak bisa menurunkan daya cas tanpa root, tapi bisa "
                 + "memotong sumber panasnya: saat suhu melewati 40°C dan HP ngecas, "
-                + "Ramzy membersihkan aplikasi background (profil Ekstrem) dan memberi tahu kamu.",
+                + "Ramzy menutup ringan aplikasi latar besar dan memberi tahu kamu bila ada target.",
                 12.5f, Ui.SUB, false));
         guard.addView(toggleRow("Smart Guard RAM Kritis",
-                "RAM di atas 85% langsung boost otomatis (cooldown 5 menit).",
+                "RAM 88% ke atas: boost ringan otomatis (cooldown 5 menit). 70% ke atas: soft ringan.",
                 prefs.autoBoostCritical(), v -> prefs.setAutoBoostCritical(v)));
         guard.addView(toggleRow("Penjaga Panas otomatis",
                 "Cek suhu tiap menit selama Focus/penjaga aktif; bersihkan background bila >40°C saat ngecas",
@@ -4834,7 +4968,7 @@ public class MainActivity extends Activity {
         if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         final android.net.Uri uri = data.getData();
         if (requestCode == 4101) {
-            bg.execute(() -> {
+            safeBg(() -> {
                 String json = Backup.exportJson(prefs);
                 boolean ok = false;
                 if (json != null) {
@@ -4851,7 +4985,7 @@ public class MainActivity extends Activity {
                         : tr3("Export gagal.", "Export failed.", "Exportacion fallida.")));
             });
         } else if (requestCode == 4102) {
-            bg.execute(() -> {
+            safeBg(() -> {
                 String text = null;
                 try (java.io.InputStream in = getContentResolver().openInputStream(uri)) {
                     if (in != null) {
@@ -4885,7 +5019,15 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        ui.removeCallbacksAndMessages(null);
+        try {
+            if (shizukuListener != null) {
+                Shizuku.removeRequestPermissionResultListener(shizukuListener);
+            }
+        } catch (Throwable ignored) { }
+        shizukuListener = null;
         iconExec.shutdownNow();
+        updateExec.shutdownNow();
         bg.shutdownNow();
         super.onDestroy();
     }

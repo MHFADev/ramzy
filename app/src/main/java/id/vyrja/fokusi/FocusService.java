@@ -62,8 +62,12 @@ public class FocusService extends Service {
     private static final String CHANNEL = "ramzy_focus";
     private static final int NOTIF_ID = 4201;
     private static final long TICK_MS = 2500;
-    private static final long PERIODIC_MS = 75_000;
-    private static final long PRESSURE_COOLDOWN_MS = 45_000;
+    // v4.19.3: SEMUA jalur otomatis ringan-nyata. Berkala 5 menit,
+    // Smart Guard >=88% cooldown 5 menit + hysteresis (re-arm <80%),
+    // cooldown masuk ulang app fokus 12 menit per paket.
+    private static final long PERIODIC_GAMING_MS = 300_000;
+    private static final long PRESSURE_COOLDOWN_MS = 300_000;
+    private static final long REENTRY_COOLDOWN_MS = 12 * 60_000L;
     private static final long SOFT_FOCUS_MS = 90_000;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -83,8 +87,17 @@ public class FocusService extends Service {
     private volatile Set<String> focusSetCache = null;
     private volatile long focusSetCacheAt = 0;
     private volatile long exitedAt;
+    private volatile String lastProfileFg = null;
+    private volatile float lastTempC = -1f;
+    private volatile long lastTempAt = 0L;
     private volatile int lastPingMs = -1;
     private volatile long lastPingAt = 0L;
+    private volatile int generation = 0;
+    private volatile long lastBoostAttemptAt = 0L;
+    private volatile long lastPressureBoostAt = 0L;
+    private volatile boolean pressureArmed = true;
+    private final java.util.Map<String, Long> lastEntryBoostAt =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     private WindowManager wm;
     private View overlayView;
@@ -95,6 +108,8 @@ public class FocusService extends Service {
     // Service tidak lagi bangun tiap 2,5 dtk selamanya.
     private final Runnable tick = new Runnable() {
         @Override public void run() {
+            if (!RUNNING) return;
+            final int gen = generation;
             long delay = TICK_MS;
             try {
                 android.os.PowerManager pm =
@@ -104,12 +119,12 @@ public class FocusService extends Service {
                 } else {
                     scheduleTickWork();
                     boolean overlayOn = overlayView != null && prefs != null && prefs.overlay();
-                    delay = overlayOn ? TICK_MS : (currentFocus != null ? 3000L : 6000L);
+                    delay = overlayOn ? TICK_MS : (currentFocus != null ? 5000L : 6000L);
                 }
             } catch (Throwable ignored) {
                 scheduleTickWork();
             }
-            handler.postDelayed(this, delay);
+            if (RUNNING && gen == generation) handler.postDelayed(this, delay);
         }
     };
 
@@ -146,6 +161,7 @@ public class FocusService extends Service {
 
     @Override public void onCreate() {
         super.onCreate();
+        generation++;
         RUNNING = true;
         prefs = new Prefs(this);
         syncTheme();
@@ -179,32 +195,42 @@ public class FocusService extends Service {
                 updateOverlay();
             }
             if (prefs.bootOptimize()) {
+                // Boot = event otomatis: RINGAN saja, fail-closed bila
+                // foreground tidak diketahui. keepPkg null: bukan bukti
+                // foreground (v4.19.4); fg terdeteksi dilindungi mesin.
                 handler.postDelayed(() -> {
-                    notifyUser(tr(
-                            "Optimasi setelah restart: membersihkan background...",
-                            "Post-restart boost: clearing background apps...",
-                            "Tras reinicio: limpiando segundo plano..."));
-                    boostAsync(null, false, null);
+                    if (!RUNNING) return;
+                    boostAsync(null, false, null, true);
                 }, 15_000);
-                handler.postDelayed(() -> boostAsync(null, false, () -> {
+                handler.postDelayed(() -> {
+                    if (!RUNNING) return;
+                    boostAsyncResult(null, false, res -> {
+                    if (!RUNNING) return;
                     if (Priv.fullControl(this)) prefs.setBootPending(false);
                     prefs.setLastLog(tr(
-                            "Optimasi setelah restart selesai (2 tahap).",
-                            "Post-restart optimization complete (2 stages).",
-                            "Optimizacion tras reinicio lista (2 etapas)."));
+                            "Optimasi ringan setelah restart selesai/dilewati bila foreground tak diketahui (2 tahap).",
+                            "Light post-restart boost done/skipped if foreground unknown (2 stages).",
+                            "Boost ligero tras reinicio listo/omitido si no hay primer plano (2 etapas)."));
+                    // Notifikasi boot HANYA bila ada yang benar-benar
+                    // dihentikan (stopped>0); 0/skipped = diam (v4.19.4).
+                    boolean stoppedAny = res != null && !res.skipped
+                            && res.report != null && res.report.stopped > 0;
                     if (!prefs.focusServiceOn()) {
-                        notifyUser(tr(
-                                "Optimasi selesai — RAM lega. Ramzy berhenti.",
-                                "Optimization done — RAM freed. Ramzy stopped.",
-                                "Optimizacion lista — RAM libre. Ramzy detenido."));
+                        if (stoppedAny) {
+                            notifyUser(tr(
+                                    "Optimasi ringan selesai. Ramzy berhenti.",
+                                    "Light optimization done. Ramzy stopped.",
+                                    "Optimizacion ligera lista. Ramzy detenido."));
+                        }
                         handler.postDelayed(this::shutdown, 3000);
-                    } else {
+                    } else if (stoppedAny) {
                         notifyUser(tr(
-                                "Optimasi selesai — Focus Mode lanjut siaga",
-                                "Optimization done — Focus Mode ready",
-                                "Optimizacion lista — Modo enfoque activo"));
+                                "Optimasi ringan selesai — Focus Mode lanjut siaga",
+                                "Light optimization done — Focus Mode ready",
+                                "Optimizacion ligera lista — Modo enfoque activo"));
                     }
-                }), 60_000);
+                    });
+                }, 60_000);
             } else if (!resumeFocus) {
                 shutdown();
             }
@@ -227,16 +253,21 @@ public class FocusService extends Service {
         String target = intent != null ? intent.getStringExtra(EXTRA_TARGET) : null;
         if (target != null) {
             final String t = target;
-            boostAsync(t, false, () -> launchApp(t));
+            boostAsync(t, false, () -> launchApp(t), true);
         } else if (ACTION_BOOST_NOW.equals(action)) {
-            boostAsync(currentFocus, false, null);
+            boostAsync(currentFocus, false, null, true);
         }
         return START_STICKY;
     }
 
     @Override public void onDestroy() {
-        Profiles.restoreAll(this);
         RUNNING = false;
+        generation++;
+        // restoreAll bisa shell: jangan di main thread (v4.19.3).
+        final Context appCtx = getApplicationContext();
+        new Thread(() -> {
+            try { Profiles.restoreAll(appCtx); } catch (Throwable ignored) { }
+        }, "ramzy-profile-restore").start();
         setActiveFocusState("");
         if (prefs != null) {
             prefs.setFocusServiceOn(false);
@@ -250,16 +281,25 @@ public class FocusService extends Service {
         super.onDestroy();
     }
 
-    private void runOnWorker(Runnable r) {
-        if (!worker.isShutdown()) {
-            try { worker.execute(r); } catch (Throwable ignored) { }
+    private boolean runOnWorker(Runnable r) {
+        if (!RUNNING || worker.isShutdown()) return false;
+        try {
+            worker.execute(r);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
     private void shutdown() {
+        generation++;
         RamzyWidgetProvider.updateAll(this);
         if (prefs != null && prefs.bandwidthSaver()) {
-            runOnWorker(() -> Priv.setRestrictBackgroundNetwork(this, false));
+            final Context appCtx = getApplicationContext();
+            new Thread(() -> {
+                try { Priv.setRestrictBackgroundNetwork(appCtx, false); }
+                catch (Throwable ignored) { }
+            }, "ramzy-bandwidth-restore").start();
         }
         if (prefs != null) {
             prefs.setFocusServiceOn(false);
@@ -275,25 +315,33 @@ public class FocusService extends Service {
     // ---------- Inti pemantauan & Smart Pressure Guard ----------
 
     private void scheduleTickWork() {
+        if (!RUNNING) return;
         if (!ticking.compareAndSet(false, true)) return;
-        runOnWorker(() -> {
+        final int gen = generation;
+        boolean ok = runOnWorker(() -> {
             try {
-                onTickBackground();
+                if (RUNNING && gen == generation) onTickBackground();
             } catch (Throwable ignored) {
             } finally {
                 ticking.set(false);
             }
         });
+        if (!ok) ticking.set(false);
     }
 
     private float batteryTempC() {
+        // Cache 30 detik: registerReceiver tiap tick tidak perlu (v4.19.2).
+        long now = System.currentTimeMillis();
+        if (now - lastTempAt < 30_000L) return lastTempC;
+        lastTempAt = now;
         try {
             Intent bat = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (bat != null) {
-                return bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                lastTempC = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
+                return lastTempC;
             }
         } catch (Throwable ignored) { }
-        return -1f;
+        return lastTempC;
     }
 
     private void onTickBackground() {
@@ -321,24 +369,26 @@ public class FocusService extends Service {
                     int plugged = bat.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0);
                     if (plugged != 0 && temp >= 400) {
                         lastChargeGuardAt = System.currentTimeMillis();
-                        notifyUser(tr(
-                                "Suhu baterai " + (temp / 10f) + "C saat cas — membersihkan background",
-                                "Battery temp " + (temp / 10f) + "C while charging — clearing background",
-                                "Temperatura " + (temp / 10f) + "C cargando — limpiando fondo"));
-                        boostAsync(Apps.foregroundPkg(this), false, null);
+                        // Selalu ringan, semua kondisi (v4.19.3). Notifikasi
+                        // hanya dari hasil nyata di boostAsync (0 target = diam).
+                        String fgNow = Apps.foregroundPkg(this);
+                        if (fgNow != null) boostAsync(fgNow, false, null, true);
                     }
                 }
             } catch (Throwable ignored) { }
         }
 
         String fg = Apps.foregroundPkg(this);
-        if (fg == null) fg = lastForeground;
-        if (fg == null) return;
+        if (fg == null) return; // fail-closed: jangan boost dari fg basi
         // Profil otomatis per aplikasi (DND/kecerahan) mengikuti foreground.
-        Profiles.onForeground(this, prefs, fg);
+        // Hanya saat foreground BERUBAH, bukan tiap tick (v4.19.2).
+        if (!fg.equals(lastProfileFg)) {
+            lastProfileFg = fg;
+            Profiles.onForeground(this, prefs, fg);
+        }
         // Sesi Fokus Terjadwal: jaga aplikasi lain tetap tertutup berkala.
         if (Sched.sessionActive(prefs)
-                && System.currentTimeMillis() - lastBoostAt > PERIODIC_MS
+                && System.currentTimeMillis() - lastBoostAttemptAt > PERIODIC_GAMING_MS
                 && prefs.autoKillBg()) {
             boostSessionAsync(fg);
         }
@@ -351,7 +401,7 @@ public class FocusService extends Service {
                 Ram r = ramNow != null ? ramNow : Ram.read(this);
                 if (r != null && r.percent >= 55 && Priv.fullControl(this)) {
                     lastSoftBoostAt = now;
-                    boostAsync(fg, true, null);
+                    boostAsync(fg, true, null, true, prefs.focusApps());
                 }
             }
             lastForeground = fg;
@@ -377,18 +427,30 @@ public class FocusService extends Service {
             }
             setActiveFocusState(fg);
             if (justEntered) {
-                notifyUser(tr("Fokus: ", "Focus: ", "Enfoque: ")
-                        + Apps.labelOf(this, fg)
-                        + tr(" — membersihkan background...", " — clearing background...", " — limpiando fondo..."));
-                boostAsync(fg, false, null);
+                long nowMs = System.currentTimeMillis();
+                Long lastEntry = lastEntryBoostAt.get(fg);
+                if (lastEntry == null || nowMs - lastEntry >= REENTRY_COOLDOWN_MS) {
+                    lastEntryBoostAt.put(fg, nowMs);
+                    // Masuk app fokus = event otomatis: ringan saja.
+                    boostAsync(fg, false, null, true);
+                }
             } else {
-                long since = System.currentTimeMillis() - lastBoostAt;
+                long nowMs = System.currentTimeMillis();
+                long sinceAttempt = nowMs - lastBoostAttemptAt;
                 Ram r = ramNow != null ? ramNow : Ram.read(this);
-                boolean highPressure = r != null && r.percent >= 88 && since > PRESSURE_COOLDOWN_MS;
+                int pct = r != null ? r.percent : 0;
+                if (pct < 80) pressureArmed = true; // hysteresis re-arm
+                boolean highPressure = pct >= 88 && pressureArmed
+                        && nowMs - lastPressureBoostAt >= PRESSURE_COOLDOWN_MS;
                 boolean hotDevice = batteryTempC() >= 42f;
-                long interval = hotDevice ? PERIODIC_MS * 2 : PERIODIC_MS;
-                if (highPressure || (prefs.autoKillBg() && prefs.periodicBoost() && since > interval)) {
-                    boostAsync(fg, false, null);
+                long interval = hotDevice ? PERIODIC_GAMING_MS * 2 : PERIODIC_GAMING_MS;
+                if (highPressure) {
+                    pressureArmed = false;
+                    lastPressureBoostAt = nowMs;
+                    boostAsync(fg, false, null, true);
+                } else if (prefs.autoKillBg() && prefs.periodicBoost()
+                        && sinceAttempt > interval) {
+                    boostAsync(fg, false, null, true);
                 }
             }
         } else if (currentFocus != null) {
@@ -421,61 +483,109 @@ public class FocusService extends Service {
     }
 
     /**
-     * softMode = true dipakai saat Ramzy sendiri di foreground: pangkas app background
-     * berat (>=120MB) tanpa restrictStandby agar Ramzy tetap mulus.
+     * Semua boost FocusService = otomatis RINGAN. Deep hanya manual
+     * dashboard/tile/widget. SEMUA jalur ini melindungi seluruh
+     * focusApps sebagai extraKeep (v4.19.4), bukan hanya sesi/soft.
      */
-    private void boostAsync(final String activeFocusPkg, final boolean softMode, final Runnable after) {
+    private void boostAsync(final String activeFocusPkg, final boolean softMode,
+                            final Runnable after, final boolean light) {
+        boostAsync(activeFocusPkg, softMode, after, light,
+                prefs != null ? prefs.focusApps() : null);
+    }
+
+    private void boostAsync(final String activeFocusPkg, final boolean softMode,
+                            final Runnable after, final boolean light,
+                            final Set<String> extraKeep) {
+        boostAsyncCore(activeFocusPkg, softMode, light, extraKeep,
+                after != null ? res -> after.run() : null);
+    }
+
+    /** Varian dengan hasil boost untuk callback (notifikasi boot). */
+    private void boostAsyncResult(final String activeFocusPkg, final boolean softMode,
+                                  final java.util.function.Consumer<BoostEngine.Result> after) {
+        boostAsyncCore(activeFocusPkg, softMode, true,
+                prefs != null ? prefs.focusApps() : null, after);
+    }
+
+    private void boostAsyncCore(final String activeFocusPkg, final boolean softMode,
+                                final boolean light, final Set<String> extraKeep,
+                                final java.util.function.Consumer<BoostEngine.Result> after) {
+        if (!RUNNING) return;
         if (!boosting.compareAndSet(false, true)) {
-            if (after != null) handler.post(after);
+            if (after != null && RUNNING) handler.post(() -> after.accept(null));
             return;
         }
-        runOnWorker(() -> {
+        final int gen = generation;
+        final BoostEngine.Result[] resultBox = new BoostEngine.Result[1];
+        boolean ok = runOnWorker(() -> {
             try {
-                // Mesin yang sama dengan Dashboard/widget/tile: target terurut
-                // RAM terbesar, perlindungan penuh, freed terukur availMem.
-                long thresholdKb = softMode ? 120L * 1024L : prefs.boostThresholdKb();
-                BoostEngine.Result res = BoostEngine.run(this, prefs, activeFocusPkg,
-                        !softMode && prefs.coolMode(), thresholdKb, !softMode);
-                lastBoostAt = System.currentTimeMillis();
+                if (!RUNNING || gen != generation) return;
+                long thresholdKb = softMode ? BoostEngine.LIGHT_MIN_THRESHOLD_KB
+                        : prefs.boostThresholdKb();
+                BoostEngine.Result res = BoostEngine.runAutoLight(this, prefs,
+                        activeFocusPkg, thresholdKb, !softMode, extraKeep);
+                resultBox[0] = res;
+                lastBoostAttemptAt = System.currentTimeMillis();
+                if (res.targets > 0 && res.report != null && res.report.stopped > 0) {
+                    lastBoostAt = System.currentTimeMillis();
+                }
                 String tag = softMode ? tr("Soft Focus: ", "Soft Focus: ", "Enfoque suave: ") : "Boost: ";
                 String log = tag + BoostEngine.resultText(prefs, res);
-                if (!softMode) {
+                // 0 target / skipped: tanpa statistik (mesin) dan tanpa
+                // notifikasi klaim; log jujur tetap dicatat untuk non-soft.
+                if (!softMode && !res.skipped) {
                     prefs.setLastLog(log);
-                    if (activeFocusPkg != null) {
+                    if (activeFocusPkg != null && res.report != null
+                            && res.report.stopped > 0) {
                         notifyUser(tr("Fokus: ", "Focus: ", "Enfoque: ")
                                 + Apps.labelOf(this, activeFocusPkg) + " • " + log);
                     }
-                    RamzyWidgetProvider.updateAll(this);
                 }
             } catch (Throwable ignored) {
             } finally {
                 boosting.set(false);
-                if (after != null) handler.post(after);
+                if (after != null && RUNNING && gen == generation) {
+                    final BoostEngine.Result r = resultBox[0];
+                    handler.post(() -> after.accept(r));
+                }
             }
         });
+        if (!ok) {
+            boosting.set(false);
+            if (after != null && RUNNING) handler.post(() -> after.accept(null));
+        }
     }
 
     private void boostSessionAsync(final String fg) {
+        if (!RUNNING || fg == null) return;
         if (!boosting.compareAndSet(false, true)) return;
-        runOnWorker(() -> {
+        final int gen = generation;
+        boolean ok = runOnWorker(() -> {
             try {
-                BoostEngine.run(this, prefs, fg, prefs.coolMode(),
+                if (!RUNNING || gen != generation) return;
+                // Sesi Fokus melindungi SEMUA app fokus di daftar (v4.19.3),
+                // ringan + threshold aman dari BoostEngine.
+                BoostEngine.runAutoLight(this, prefs, fg,
                         prefs.boostThresholdKb(), false, prefs.focusApps());
-                lastBoostAt = System.currentTimeMillis();
+                lastBoostAttemptAt = System.currentTimeMillis();
+                lastBoostAt = lastBoostAttemptAt;
             } catch (Throwable ignored) {
             } finally {
                 boosting.set(false);
             }
         });
+        if (!ok) boosting.set(false);
     }
 
     private void launchApp(String pkg) {
+        if (!RUNNING) return;
         try {
             Intent i = getPackageManager().getLaunchIntentForPackage(pkg);
             if (i != null) {
                 i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 startActivity(i);
             }
+        } catch (android.content.ActivityNotFoundException ignored) {
         } catch (Throwable ignored) { }
     }
 
@@ -541,8 +651,14 @@ public class FocusService extends Service {
         overlayText = Ui.text(this, "RAM ...", 11.5f, Color.WHITE, true);
         overlayText.setFontFeatureSettings("tnum");
         capsule.addView(overlayText);
-        capsule.setOnClickListener(v -> startActivity(new Intent(this, MainActivity.class)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP)));
+        capsule.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(this, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            } catch (android.content.ActivityNotFoundException ignored) {
+            } catch (Throwable ignored) { }
+        });
 
         int type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY

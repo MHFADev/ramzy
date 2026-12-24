@@ -142,7 +142,7 @@ public final class Priv {
         if (shizukuBinderAlive() && shizukuGranted()) {
             try {
                 IPrivService svc = ensurePrivService(ctx, timeoutSec);
-                if (svc != null) return svc.exec(cmd);
+                if (svc != null) return svc.exec(cmd, timeoutSec);
             } catch (Throwable ignored) { }
             return null;
         }
@@ -150,7 +150,7 @@ public final class Priv {
     }
 
     // UserService Shizuku (pengganti resmi newProcess yang dihapus di API 13).
-    private static IPrivService privService;
+    private static volatile IPrivService privService;
     private static final Object privLock = new Object();
 
     private static IPrivService ensurePrivService(Context ctx, int timeoutSec) {
@@ -169,6 +169,15 @@ public final class Priv {
                 }
                 @Override public void onServiceDisconnected(ComponentName name) {
                     privService = null;
+                    latch.countDown();
+                }
+                @Override public void onBindingDied(ComponentName name) {
+                    privService = null;
+                    latch.countDown();
+                }
+                @Override public void onNullBinding(ComponentName name) {
+                    privService = null;
+                    latch.countDown();
                 }
             };
             try {
@@ -177,7 +186,7 @@ public final class Priv {
                         .daemon(false)
                         .processNameSuffix("priv")
                         .debuggable(false)
-                        .version(2);
+                        .version(3);
                 Shizuku.bindUserService(args, conn);
                 latch.await(Math.min(timeoutSec, 15), TimeUnit.SECONDS);
             } catch (Throwable ignored) { }
@@ -220,6 +229,8 @@ public final class Priv {
         /** Selisih availMem terukur (after-before); boleh negatif, jangan dikarang. */
         public long freedBytes;
         public String modeLabel;
+        /** true bila stopped terverifikasi pidof; false = perkiraan jujur. */
+        public boolean verified;
     }
 
     /**
@@ -305,6 +316,14 @@ public final class Priv {
                 finishMeasure(ctx, rep);
                 return rep;
             }
+            // Shell ada tapi SEMUA batch+penutup gagal: label jujur
+            // shell gagal, stopped 0 — jangan menyamar jadi Non-Root
+            // dan mengklaim target dihentikan via killBackground (v4.19.4).
+            rep.modeLabel = "Shell gagal / shell failed";
+            rep.stopped = 0;
+            rep.verified = false;
+            finishMeasure(ctx, rep);
+            return rep;
         }
 
         // Fallback Non-Root: HANYA target terpilih (whitelist/keyboard/launcher/
@@ -323,6 +342,7 @@ public final class Priv {
                 try { am.killBackgroundProcesses(p); } catch (Exception ignored) {}
             }
             rep.stopped = safe.size();
+            rep.verified = false; // killBackgroundProcesses tak terverifikasi
         }
         try {
             Tools.deleteRec(ctx.getCacheDir());
@@ -331,6 +351,74 @@ public final class Priv {
         } catch (Exception ignored) {}
         rep.cooledStandby = false;
         finishMeasure(ctx, rep);
+        return rep;
+    }
+
+    /**
+     * Boost RINGAN untuk SEMUA jalur otomatis (v4.19.3): HANYA force-stop
+     * maks 8 target terpilih + verifikasi pidof satu panggilan. Tanpa
+     * kill-all, trim-caches, idle-maintenance, standby-bucket.
+     * Label jujur: shell gagal = bukan label Shizuku; stopped terverifikasi
+     * pidof bila cek berhasil, selain itu perkiraan (verified=false).
+     */
+    public static BoostReport lightBoost(Context ctx, List<String> targets) {
+        BoostReport rep = new BoostReport();
+        rep.beforeAvailBytes = Ram.read(ctx).availBytes;
+        List<String> safe = new ArrayList<>();
+        if (targets != null) {
+            for (String p : targets) {
+                if (p != null && SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)
+                        && !safe.contains(p)) {
+                    safe.add(p);
+                }
+            }
+        }
+        if (safe.isEmpty()) {
+            rep.modeLabel = "0 target";
+            rep.afterAvailBytes = Ram.read(ctx).availBytes;
+            rep.freedBytes = 0L;
+            return rep;
+        }
+        if (fullControl(ctx)) {
+            StringBuilder batch = new StringBuilder();
+            for (String p : safe) {
+                batch.append("am force-stop --user 0 ").append(p)
+                        .append(" 2>/dev/null; ");
+            }
+            batch.append("echo RAMZY_LIGHT_OK");
+            rep.shellCalls++;
+            String out = shell(ctx, batch.toString(), 12);
+            if (out == null || !out.contains("RAMZY_LIGHT_OK")) {
+                rep.modeLabel = "Shell gagal / shell failed";
+                rep.stopped = 0;
+                rep.verified = false;
+            } else {
+                rep.modeLabel = hasRoot() ? "Root" : "Shizuku / ADB";
+                try { Thread.sleep(250); } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                List<String> alive = aliveTargets(ctx, safe, safe.size(), rep);
+                if (alive != null) {
+                    rep.stopped = Math.max(0, safe.size() - alive.size());
+                    rep.verified = true;
+                } else {
+                    rep.stopped = safe.size();
+                    rep.verified = false;
+                }
+            }
+        } else {
+            rep.modeLabel = "Non-Root";
+            ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null) {
+                for (String p : safe) {
+                    try { am.killBackgroundProcesses(p); } catch (Exception ignored) { }
+                }
+                rep.stopped = safe.size();
+                rep.verified = false;
+            }
+        }
+        rep.afterAvailBytes = Ram.read(ctx).availBytes;
+        rep.freedBytes = rep.afterAvailBytes - rep.beforeAvailBytes;
         return rep;
     }
 
@@ -344,7 +432,38 @@ public final class Priv {
     }
 
     /**
-     * Verifikasi target benar-benar mati (pidof dalam satu skrip); yang masih
+     * Target yang prosesnya MASIH hidup, termasuk proses turunan
+     * pkg:remote/:push/dsb (v4.19.4 — `pidof pkg` saja melewatkan
+     * proses turunan sehingga stopped terverifikasi bisa bohong).
+     * Satu panggilan `ps -A -o NAME`, dicocokkan di Java:
+     * nama == pkg atau diawali "pkg:". Null bila cek shell gagal.
+     */
+    private static List<String> aliveTargets(Context ctx, List<String> safe,
+                                             int cap, BoostReport rep) {
+        if (rep != null) rep.shellCalls++;
+        String out = shell(ctx, "ps -A -o NAME 2>/dev/null; echo RAMZY_CHECK_OK", 12);
+        if (out == null || !out.contains("RAMZY_CHECK_OK")) return null;
+        List<String> alive = new ArrayList<>();
+        int n = Math.min(safe.size(), cap);
+        for (String line : out.split("\n")) {
+            String name = line.trim();
+            int sp = name.indexOf(' ');
+            if (sp > 0) name = name.substring(0, sp);
+            if (name.isEmpty() || "NAME".equals(name)
+                    || "RAMZY_CHECK_OK".equals(name)) continue;
+            for (int i = 0; i < n; i++) {
+                String p = safe.get(i);
+                if ((name.equals(p) || name.startsWith(p + ":"))
+                        && !alive.contains(p)) {
+                    alive.add(p);
+                }
+            }
+        }
+        return alive;
+    }
+
+    /**
+     * Verifikasi target benar-benar mati (termasuk pkg:remote); yang masih
      * hidup (dinyalakan ulang push service dll) di-force-stop + standby
      * restricted SEKALI lagi. @return jumlah yang di-retry.
      */
@@ -353,25 +472,23 @@ public final class Priv {
         try { Thread.sleep(350); } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
         }
-        StringBuilder check = new StringBuilder();
         int cap = Math.min(safe.size(), 60);
-        for (int i = 0; i < cap; i++) {
-            String p = safe.get(i);
-            check.append("pidof ").append(p).append(" >/dev/null 2>&1 && echo STUB:").append(p).append("; ");
-        }
-        check.append("echo RAMZY_CHECK_OK");
-        rep.shellCalls++;
-        String out = shell(ctx, check.toString(), 12);
-        if (out == null || !out.contains("RAMZY_CHECK_OK")) return 0;
+        List<String> aliveFirst = aliveTargets(ctx, safe, cap, rep);
+        if (aliveFirst == null) return 0;
         List<String> stubborn = new ArrayList<>();
-        for (String line : out.split("\n")) {
-            String t = line.trim();
-            if (t.startsWith("STUB:")) {
-                String p = t.substring(5);
-                if (SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)) stubborn.add(p);
+        for (String p : aliveFirst) {
+            if (SAFE_PKG.matcher(p).matches() && !isProtectedPkg(ctx, p)) {
+                stubborn.add(p);
             }
         }
-        if (stubborn.isEmpty()) return 0;
+        if (stubborn.isEmpty()) {
+            // Semua target tercek (cap 60) benar-benar mati.
+            if (safe.size() <= cap) {
+                rep.stopped = safe.size();
+                rep.verified = true;
+            }
+            return 0;
+        }
         StringBuilder retry = new StringBuilder();
         for (String p : stubborn) {
             retry.append("am force-stop --user 0 ").append(p).append(" 2>/dev/null; ");
@@ -380,6 +497,15 @@ public final class Priv {
         retry.append("echo RAMZY_RETRY_OK");
         rep.shellCalls++;
         shell(ctx, retry.toString(), 15);
+        // Cek ulang sekali: stopped = terverifikasi mati, bukan asumsi batch.
+        try { Thread.sleep(300); } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        List<String> aliveAfter = aliveTargets(ctx, safe, cap, rep);
+        if (aliveAfter != null && safe.size() <= cap) {
+            rep.stopped = Math.max(0, safe.size() - aliveAfter.size());
+            rep.verified = true;
+        }
         return stubborn.size();
     }
 
@@ -422,7 +548,10 @@ public final class Priv {
                 String out = shell(ctx, cmd.toString(), 12);
                 if (out != null && out.contains("FOKUSI_DONE")) done += (end - i);
             }
-            if (done > 0) return done;
+            if (done > 0) {
+                Apps.invalidateRamCache();
+                return done;
+            }
         }
         ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
         if (am != null) {
@@ -430,6 +559,7 @@ public final class Priv {
                 try { am.killBackgroundProcesses(p); } catch (Exception ignored) {}
             }
         }
+        Apps.invalidateRamCache();
         return safe.size();
     }
 
@@ -477,6 +607,7 @@ public final class Priv {
         if (!fullControl(ctx)) {
             ActivityManager am = (ActivityManager) ctx.getSystemService(Context.ACTIVITY_SERVICE);
             if (am != null) am.killBackgroundProcesses(pkg);
+            Apps.invalidateRamCache();
             return false;
         }
         shell(ctx, "am force-stop --user 0 " + pkg + "; cmd activity force-stop " + pkg, 15);
@@ -485,7 +616,12 @@ public final class Priv {
                 Thread.currentThread().interrupt();
             }
             String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | awk '$2==\"" + pkg + "\" || $2 ~ /^" + pkg.replace(".", "\\.") + ":/ {print $1}'", 10);
-            if (pids == null || pids.trim().isEmpty()) return true;
+            if (pids == null || pids.trim().isEmpty()) {
+                // End Task: cache dumpsys/ps basi harus dibuang agar
+                // daftar Task tidak menampilkan app mati sebagai hidup.
+                Apps.invalidateRamCache();
+                return true;
+            }
             // Masih hidup: bunuh PID + force-stop lagi + batasi standby.
             StringBuilder cmd = new StringBuilder();
             for (String pid : pids.trim().split("\\s+")) {
@@ -496,6 +632,7 @@ public final class Priv {
             shell(ctx, cmd.toString(), 15);
         }
         String pids = shell(ctx, "pidof " + pkg + "; ps -A -o PID,NAME | awk '$2==\"" + pkg + "\" || $2 ~ /^" + pkg.replace(".", "\\.") + ":/ {print $1}'", 10);
+        Apps.invalidateRamCache();
         return pids == null || pids.trim().isEmpty();
     }
 

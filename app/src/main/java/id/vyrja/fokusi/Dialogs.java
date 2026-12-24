@@ -65,6 +65,12 @@ public final class Dialogs {
 
     public interface OnPick { void pick(int which); }
 
+    /** Callback dialog hanya jalan bila activity masih hidup (v4.19.4):
+     *  ketukan sesudah finishing/destroyed tidak menjalankan aksi basi. */
+    static boolean alive(Activity a) {
+        return a != null && !a.isFinishing() && !a.isDestroyed();
+    }
+
     // ---------- Fondasi ----------
 
     /** Permukaan dialog: kaca Regular lebih opak bila glass aktif, solid bila mati. */
@@ -96,6 +102,7 @@ public final class Dialogs {
      * Konten yang sudah punya kartu sendiri (whats-new, update) tetap utuh.
      */
     public static Dialog showCustom(Activity a, View content, boolean cancelable) {
+        if (a == null || a.isFinishing() || a.isDestroyed()) return null;
         Dialog dlg = new Dialog(a);
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dlg.setContentView(content);
@@ -113,7 +120,12 @@ public final class Dialogs {
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         }
         animateEnter(a, content);
-        dlg.show();
+        if (a.isFinishing() || a.isDestroyed()) return null;
+        try {
+            dlg.show();
+        } catch (Throwable ignored) {
+            return null;
+        }
         return dlg;
     }
 
@@ -183,7 +195,7 @@ public final class Dialogs {
         Ui.touchScale(t);
         t.setOnClickListener(v -> {
             if (holder[0] != null) holder[0].dismiss();
-            if (b.action != null) b.action.run();
+            if (b.action != null && alive(a)) b.action.run();
         });
         return t;
     }
@@ -308,13 +320,14 @@ public final class Dialogs {
         input.setImeOptions(EditorInfo.IME_ACTION_DONE);
         input.setOnEditorActionListener((v, actionId, ev) -> {
             if (actionId == EditorInfo.IME_ACTION_DONE) {
-                dlg.dismiss();
-                if (onPositive != null) onPositive.run();
+                if (dlg != null) dlg.dismiss();
+                if (onPositive != null && alive(a)) onPositive.run();
                 return true;
             }
             return false;
         });
         input.postDelayed(() -> {
+            if (!alive(a)) return;
             input.requestFocus();
             if (input.getText() != null && input.getText().length() > 0) {
                 input.setSelection(input.getText().length());
@@ -352,7 +365,7 @@ public final class Dialogs {
             Ui.margins(row, a, 0, i == 0 ? 4 : 8, 0, 0);
             row.setOnClickListener(v -> {
                 if (holder[0] != null) holder[0].dismiss();
-                if (onPick != null) onPick.pick(which);
+                if (onPick != null && alive(a)) onPick.pick(which);
             });
             box.addView(row);
         }
@@ -371,7 +384,7 @@ public final class Dialogs {
         }
 
         public void setMessage(String s) { msgView.setText(s); }
-        public void dismiss() { dlg.dismiss(); }
+        public void dismiss() { if (dlg != null) dlg.dismiss(); }
     }
 
     /** Dialog progres tak bisa dibatalkan: spinner aksen tema + judul + pesan. */

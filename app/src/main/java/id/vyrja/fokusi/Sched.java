@@ -107,24 +107,48 @@ public final class Sched {
         if (until > System.currentTimeMillis()) {
             setWindow(ctx, until, pi(ctx, ACT_SESSION_END, 14));
         }
-        // Sampling riwayat per jam (inexact repeating, ringan).
-        try {
-            AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
-            if (am != null) {
-                am.setInexactRepeating(AlarmManager.RTC,
-                        System.currentTimeMillis() + 15 * 60_000L,
-                        AlarmManager.INTERVAL_HOUR, pi(ctx, ACT_SAMPLE, 15));
-            }
-        } catch (Throwable ignored) { }
+        // Sampling riwayat per jam: HANYA bila halaman Riwayat pernah dibuka
+        // (v4.19.2). Sebelumnya alarm selalu terpasang selamanya walau fitur
+        // tidak pernah dipakai. Flag belum ada = alarm lama dibatalkan.
+        // Migrasi flag riwayat dari data lama (v4.19.3): pengguna lama yang
+        // sudah punya sampel/file riwayat tetap dapat sampling per jam.
+        if (!p.get("history_page_opened", false)
+                && (p.getLong("hist_last_sample", 0L) > 0L
+                    || new java.io.File(ctx.getFilesDir(), "history.jsonl").exists())) {
+            p.set("history_page_opened", true);
+        }
+        if (p.get("history_page_opened", false)) {
+            try {
+                AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
+                if (am != null) {
+                    am.setInexactRepeating(AlarmManager.RTC,
+                            System.currentTimeMillis() + 15 * 60_000L,
+                            AlarmManager.INTERVAL_HOUR, pi(ctx, ACT_SAMPLE, 15));
+                }
+            } catch (Throwable ignored) { }
+        } else {
+            cancel(ctx, ACT_SAMPLE, 15);
+        }
     }
 
     /**
-     * Mulai Sesi Fokus sekarang selama minutes menit. Aplikasi lain yang
-     * terbuka ditutup lewat BoostEngine dengan perlindungan penuh (aplikasi
-     * fokus + whitelist + keyboard/launcher/Shizuku/foreground aman).
-     * Panggil dari thread mana pun; boost jalan di thread latar.
+     * Mulai Sesi Fokus sekarang selama minutes menit. Boost awal sesi =
+     * otomatis RINGAN: maks 8 app latar >=140MB, aplikasi fokus +
+     * whitelist + perlindungan lain aman, fail-closed fg tak diketahui.
+     * Varian ini (UI) menjalankan boost di thread latar.
      */
-    public static void startSession(final Context ctx, int minutes, boolean scheduled) {
+    public static void startSession(Context ctx, int minutes, boolean scheduled) {
+        startSessionInternal(ctx, minutes, scheduled, false);
+    }
+
+    /** Varian SINKRON untuk SchedReceiver: boost awal selesai sebelum
+     *  goAsync().finish() dipanggil (v4.19.4). WAJIB thread latar. */
+    public static void startSessionSync(Context ctx, int minutes, boolean scheduled) {
+        startSessionInternal(ctx, minutes, scheduled, true);
+    }
+
+    private static void startSessionInternal(final Context ctx, int minutes,
+                                             boolean scheduled, boolean syncBoost) {
         final Context app = ctx.getApplicationContext();
         final Prefs p = new Prefs(app);
         final int mins = Math.max(5, Math.min(12 * 60, minutes));
@@ -136,16 +160,21 @@ public final class Sched {
         notify(app, NOTIF_SESSION,
                 Ui.tr3(p, "Sesi Fokus dimulai", "Focus Session started", "Sesion de enfoque iniciada"),
                 Ui.tr3(p,
-                        "Aplikasi lain ditutup. Sesi berakhir " + fmtClock(until) + " (" + mins + " menit).",
-                        "Other apps are closed. Session ends " + fmtClock(until) + " (" + mins + " min).",
-                        "Otras apps se cierran. Termina " + fmtClock(until) + " (" + mins + " min)."));
-        new Thread(() -> {
+                        "Aplikasi fokus dilindungi; boost ringan maks 8 app latar >=140MB. Sesi berakhir " + fmtClock(until) + " (" + mins + " menit).",
+                        "Focus apps are protected; light boost stops up to 8 background apps >=140MB. Session ends " + fmtClock(until) + " (" + mins + " min).",
+                        "Apps de enfoque protegidas; boost ligero detiene hasta 8 apps de fondo >=140MB. Termina " + fmtClock(until) + " (" + mins + " min)."));
+        Runnable boost = () -> {
             try {
-                BoostEngine.run(app, p, null, p.coolMode(),
-                        p.boostThresholdKb(), true, p.focusApps());
+                String fg = Apps.foregroundPkg(app);
+                if (fg != null) {
+                    BoostEngine.runAutoLight(app, p, fg,
+                            p.boostThresholdKb(), true, p.focusApps());
+                }
                 RamzyWidgetProvider.updateAll(app);
             } catch (Throwable ignored) { }
-        }, "ramzy-session").start();
+        };
+        if (syncBoost) boost.run();
+        else new Thread(boost, "ramzy-session").start();
     }
 
     public static void endSession(Context ctx, boolean notifyUser) {
@@ -164,22 +193,27 @@ public final class Sched {
         RamzyWidgetProvider.updateAll(app);
     }
 
-    /** Boost terjadwal: mesin yang sama, hasil terukur jujur via notifikasi. */
+    /** Boost terjadwal SINKRON (v4.19.4): selesai sebelum pemanggil
+     *  (thread goAsync SchedReceiver) memanggil finish(). WAJIB thread
+     *  latar. Hasil terukur jujur via notifikasi hanya bila stopped>0. */
     public static void runScheduledBoost(final Context ctx) {
         final Context app = ctx.getApplicationContext();
-        new Thread(() -> {
-            try {
-                Prefs p = new Prefs(app);
-                BoostEngine.Result res = BoostEngine.run(app, p, null,
-                        p.coolMode(), p.boostThresholdKb(), true);
-                String text = BoostEngine.resultText(p, res);
-                p.setLastLog(Ui.tr3(p, "Jadwal Boost: ", "Scheduled Boost: ", "Boost programado: ") + text);
+        try {
+            Prefs p = new Prefs(app);
+            // Jadwal = otomatis: RINGAN, lindungi semua focusApps,
+            // fail-closed fg tak diketahui (keepPkg bukan bukti fg).
+            String fg = Apps.foregroundPkg(app);
+            BoostEngine.Result res = BoostEngine.runAutoLight(app, p, fg,
+                    p.boostThresholdKb(), true, p.focusApps());
+            String text = BoostEngine.resultText(p, res);
+            p.setLastLog(Ui.tr3(p, "Jadwal Boost: ", "Scheduled Boost: ", "Boost programado: ") + text);
+            if (!res.skipped && res.report != null && res.report.stopped > 0) {
                 notify(app, NOTIF_BOOST,
                         Ui.tr3(p, "Jadwal Boost selesai", "Scheduled Boost done", "Boost programado listo"),
                         text);
-                RamzyWidgetProvider.updateAll(app);
-            } catch (Throwable ignored) { }
-        }, "ramzy-sched-boost").start();
+            }
+            RamzyWidgetProvider.updateAll(app);
+        } catch (Throwable ignored) { }
     }
 
     public static String fmtClock(long epochMs) {

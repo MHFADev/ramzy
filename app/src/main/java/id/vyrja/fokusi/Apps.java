@@ -151,9 +151,15 @@ public final class Apps {
 
     /** Ambil daftar aplikasi dari cache bila masih segar, jika tidak muat ulang. */
     public static List<App> loadAllCached(Context ctx, boolean forceRefresh) {
+        return loadAllCached(ctx, forceRefresh, CACHE_TTL_MS);
+    }
+
+    /** Varian TTL khusus: jalur boost memakai 5 menit agar tidak memuat
+     *  ulang daftar aplikasi penuh tiap boost berkala (v4.19.2). */
+    public static List<App> loadAllCached(Context ctx, boolean forceRefresh, long ttlMs) {
         long now = System.currentTimeMillis();
         synchronized (CACHE_LOCK) {
-            if (!forceRefresh && cachedApps != null && (now - cachedAtMs) < CACHE_TTL_MS) {
+            if (!forceRefresh && cachedApps != null && (now - cachedAtMs) < ttlMs) {
                 List<App> copy = new ArrayList<>(cachedApps.size());
                 for (App a : cachedApps) copy.add(a.copyMeta());
                 return copy;
@@ -273,22 +279,32 @@ public final class Apps {
      * - Dengan Shizuku/Root: saring hanya bagian "Total PSS by process:" lewat sed
      *   agar output shell hanya beberapa KB (bukan megabytes) dan timeout 10 detik.
      * - Tanpa akses penuh: fallback ringan via ActivityManager.
-     * @return true bila data RAM per-aplikasi berhasil diisi.
+     * @return true HANYA bila ada data proses NON-Ramzy (v4.19.4). Di
+     *         Android modern Non-Root hanya melihat Ramzy sendiri; itu
+     *         bukan data RAM per-app dan tidak boleh jadi haveRam=true
+     *         (boost manual dulu menyapu semua app launcher karenanya).
      */
-    // Cache hasil dumpsys meminfo 4 detik: refresh Task 4 detik + Boost yang
-    // berdekatan tidak memanggil dumpsys berulang (binder + parsing mahal).
+    // Cache hasil dumpsys meminfo 20 detik (v4.19.3): refresh Task 4 detik
+    // tidak lagi memanggil dumpsys tiap tick; boost meng-invalidate cache.
     private static Map<String, Long> ramCache = null;
     private static long ramCacheAtMs = 0L;
+    // Cache keep-set shell (media playing + VPN aktif) 20 detik (v4.19.4).
+    private static Set<String> shellKeepCache = null;
+    private static long shellKeepCacheAtMs = 0L;
 
     public static void invalidateRamCache() {
-        synchronized (CACHE_LOCK) { ramCache = null; ramCacheAtMs = 0L; }
+        synchronized (CACHE_LOCK) {
+            ramCache = null; ramCacheAtMs = 0L;
+            lightRamCache = null; lightRamCacheAtMs = 0L;
+            shellKeepCache = null; shellKeepCacheAtMs = 0L;
+        }
     }
 
     public static boolean fillRam(Context ctx, List<App> apps) {
         if (apps == null || apps.isEmpty()) return false;
         Map<String, Long> mem = null;
         synchronized (CACHE_LOCK) {
-            if (ramCache != null && System.currentTimeMillis() - ramCacheAtMs < 4000L) {
+            if (ramCache != null && System.currentTimeMillis() - ramCacheAtMs < 20_000L) {
                 mem = new HashMap<>(ramCache);
             }
         }
@@ -302,17 +318,104 @@ public final class Apps {
             }
         }
         if (mem.isEmpty()) return false;
+        String self = ctx.getPackageName();
+        boolean anyNonSelf = false;
         for (App a : apps) {
             Long kb = mem.get(a.pkg);
             if (kb != null) {
                 a.ramKb = kb;
                 a.running = true;
+                if (!a.pkg.equals(self)) anyNonSelf = true;
             } else {
                 a.ramKb = -1;
                 a.running = false;
             }
         }
-        return true;
+        return anyNonSelf;
+    }
+
+    // Cache ps ringan 10 detik: Smart Guard/charge/berkala yang berdekatan
+    // tidak memanggil shell berulang; BoostEngine meng-invalidate sesudah boost.
+    private static Map<String, Long> lightRamCache = null;
+    private static long lightRamCacheAtMs = 0L;
+
+    /**
+     * Parse output `ps -A -o RSS,NAME` (toybox Android): baris header
+     * "RSS NAME", lalu "<rssKb> <processName>". Proses turunan pkg:remote
+     * diagregasi ke paket induk. Nama tanpa titik (kernel/init/shell) dibuang.
+     * RSS melebihkan PSS (memori bersama dihitung penuh), jadi pemanggil
+     * WAJIB memakai threshold tinggi (>=140MB di BoostEngine).
+     */
+    public static Map<String, Long> parsePsRss(String psOut) {
+        Map<String, Long> map = new HashMap<>();
+        if (psOut == null || psOut.isEmpty()) return map;
+        int pos = 0;
+        while (pos < psOut.length()) {
+            int nl = psOut.indexOf('\n', pos);
+            String line = nl < 0 ? psOut.substring(pos) : psOut.substring(pos, nl);
+            pos = nl < 0 ? psOut.length() : nl + 1;
+            String t = line.trim();
+            if (t.isEmpty()) continue;
+            int sp = t.indexOf(' ');
+            if (sp <= 0) continue;
+            String rssStr = t.substring(0, sp).trim();
+            String name = t.substring(sp + 1).trim();
+            int sp2 = name.indexOf(' ');
+            if (sp2 > 0) name = name.substring(0, sp2);
+            if (name.isEmpty() || name.startsWith("[")) continue;
+            long rssKb;
+            try { rssKb = Long.parseLong(rssStr); }
+            catch (NumberFormatException e) { continue; } // header RSS
+            if (rssKb <= 0) continue;
+            String pkg = name.contains(":") ? name.substring(0, name.indexOf(':')) : name;
+            if (!pkg.contains(".")) continue;
+            Long prev = map.get(pkg);
+            map.put(pkg, (prev == null ? 0L : prev) + rssKb);
+        }
+        return map;
+    }
+
+    /**
+     * Isi RAM per aplikasi untuk boost RINGAN (v4.19.3): SATU panggilan shell
+     * murah `ps -A -o RSS,NAME` via Shizuku/root. Cara lama
+     * getRunningAppProcesses di Android 15 hanya melihat proses Ramzy
+     * sendiri sehingga target selalu 0 (no-op). Tanpa Shizuku/root fungsi
+     * ini jujur mengembalikan false (0 target) — tidak menebak.
+     * @return true hanya bila ada data proses NON-Ramzy yang dikenal.
+     */
+    public static boolean fillRamLight(Context ctx, List<App> apps) {
+        if (apps == null || apps.isEmpty()) return false;
+        for (App a : apps) { a.ramKb = -1; a.running = false; }
+        if (!Priv.fullControl(ctx)) return false;
+        Map<String, Long> mem = null;
+        synchronized (CACHE_LOCK) {
+            if (lightRamCache != null
+                    && System.currentTimeMillis() - lightRamCacheAtMs < 10_000L) {
+                mem = new HashMap<>(lightRamCache);
+            }
+        }
+        if (mem == null) {
+            String out = Priv.shell(ctx, "ps -A -o RSS,NAME 2>/dev/null", 6);
+            mem = parsePsRss(out);
+            if (!mem.isEmpty()) {
+                synchronized (CACHE_LOCK) {
+                    lightRamCache = new HashMap<>(mem);
+                    lightRamCacheAtMs = System.currentTimeMillis();
+                }
+            }
+        }
+        if (mem.isEmpty()) return false;
+        String self = ctx.getPackageName();
+        boolean anyNonSelf = false;
+        for (App a : apps) {
+            Long kb = mem.get(a.pkg);
+            if (kb != null) {
+                a.ramKb = kb;
+                a.running = true;
+                if (!a.pkg.equals(self)) anyNonSelf = true;
+            }
+        }
+        return anyNonSelf;
     }
 
     private static Map<String, Long> fillRamUncached(Context ctx) {
@@ -471,27 +574,81 @@ public final class Apps {
         } catch (Exception e) { return false; }
     }
 
-    /** Paket aplikasi yang sedang di foreground (null bila tidak diketahui). */
+    /**
+     * Paket aplikasi yang sedang di foreground (null bila tidak diketahui).
+     * Jendela query 30 menit: ambil resume TERAKHIR yang belum diikuti
+     * pause/stop/background untuk paket yang sama.
+     * v4.19.4 (KRITIS fallback basi):
+     * - Type 7 USER_INTERACTION dan 8 SHORTCUT_INVOCATION BUKAN
+     *   resume/pause (dulu diperlakukan begitu: shortcut app latar bisa
+     *   dianggap foreground, interaksi bisa menandai pause palsu).
+     * - Fallback getLastTimeUsed HANYA untuk paket yang TIDAK punya
+     *   event pause/background/stop di jendela ini. Paket yang sudah
+     *   pause tidak boleh bangkit lagi jadi "foreground" dari statistik
+     *   basi — itu membuat boost otomatis fail-open ke app yang salah.
+     * Pemanggil otomatis WAJIB fail-closed bila hasilnya null.
+     */
     public static String foregroundPkg(Context ctx) {
         try {
             UsageStatsManager usm = (UsageStatsManager) ctx.getSystemService(Context.USAGE_STATS_SERVICE);
             if (usm == null) return null;
             long now = System.currentTimeMillis();
-            UsageEvents events = usm.queryEvents(now - 30_000, now);
-            if (events == null) return null;
-            UsageEvents.Event e = new UsageEvents.Event();
-            String last = null;
-            long lastTs = 0;
-            while (events.hasNextEvent()) {
-                events.getNextEvent(e);
-                if ((e.getEventType() == UsageEvents.Event.MOVE_TO_FOREGROUND
-                        || e.getEventType() == 7 /* ACTIVITY_RESUMED */)
-                        && e.getTimeStamp() >= lastTs) {
-                    lastTs = e.getTimeStamp();
-                    last = e.getPackageName();
+            long from = now - 30 * 60_000L;
+            Map<String, Long> resumedAt = new HashMap<>();
+            Map<String, Long> pausedAt = new HashMap<>();
+            UsageEvents events = usm.queryEvents(from, now);
+            if (events != null) {
+                UsageEvents.Event e = new UsageEvents.Event();
+                while (events.hasNextEvent()) {
+                    events.getNextEvent(e);
+                    String pkg = e.getPackageName();
+                    if (pkg == null) continue;
+                    int type = e.getEventType();
+                    long ts = e.getTimeStamp();
+                    // ACTIVITY_RESUMED == MOVE_TO_FOREGROUND (1),
+                    // ACTIVITY_PAUSED == MOVE_TO_BACKGROUND (2).
+                    if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
+                        Long prev = resumedAt.get(pkg);
+                        if (prev == null || ts > prev) resumedAt.put(pkg, ts);
+                    } else if (type == UsageEvents.Event.ACTIVITY_PAUSED
+                            || type == UsageEvents.Event.ACTIVITY_STOPPED) {
+                        Long prev = pausedAt.get(pkg);
+                        if (prev == null || ts > prev) pausedAt.put(pkg, ts);
+                    }
+                    // Type lain (7 USER_INTERACTION, 8 SHORTCUT_INVOCATION,
+                    // dsb) sengaja diabaikan: bukan bukti fg/bg.
                 }
+                String best = null;
+                long bestTs = 0;
+                for (Map.Entry<String, Long> en : resumedAt.entrySet()) {
+                    Long paused = pausedAt.get(en.getKey());
+                    if (paused != null && paused >= en.getValue()) continue;
+                    if (en.getValue() > bestTs) {
+                        bestTs = en.getValue();
+                        best = en.getKey();
+                    }
+                }
+                if (best != null) return best;
             }
-            return last;
+            // Fallback statistik: hanya paket tanpa pause sama sekali di
+            // jendela ini dan lastTimeUsed di dalam jendela.
+            List<UsageStats> stats = usm.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY, from, now);
+            if (stats != null) {
+                String best = null;
+                long bestTs = 0;
+                for (UsageStats u : stats) {
+                    if (u == null || u.getPackageName() == null) continue;
+                    if (pausedAt.containsKey(u.getPackageName())) continue;
+                    long ts = u.getLastTimeUsed();
+                    if (ts >= from && ts > bestTs) {
+                        bestTs = ts;
+                        best = u.getPackageName();
+                    }
+                }
+                return best;
+            }
+            return null;
         } catch (Exception e) { return null; }
     }
 
@@ -534,7 +691,209 @@ public final class Apps {
             }
         } catch (Exception ignored) { }
 
+        // VPN always-on: jangan putus tunnel pengguna.
+        try {
+            String vpn = Settings.Secure.getString(ctx.getContentResolver(),
+                    "always_on_vpn_app");
+            if (vpn != null && !vpn.isEmpty()) keep.add(vpn);
+        } catch (Exception ignored) { }
+        // VPN yang SEDANG aktif (bukan hanya always-on) via
+        // ConnectivityManager TRANSPORT_VPN -> ownerUid -> paket.
+        addActiveVpnPkgs(ctx, keep);
+
+        // Accessibility aktif + notification listener aktif: layanan yang
+        // sedang dipakai pengguna, jangan dimatikan boost.
+        addComponentPkgs(keep, Settings.Secure.getString(ctx.getContentResolver(),
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES));
+        addComponentPkgs(keep, Settings.Secure.getString(ctx.getContentResolver(),
+                "enabled_notification_listeners"));
+
+        // Sesi media aktif via listener (bila izin ada; ditolak = diam).
+        try {
+            android.media.session.MediaSessionManager msm =
+                    (android.media.session.MediaSessionManager)
+                            ctx.getSystemService(Context.MEDIA_SESSION_SERVICE);
+            if (msm != null) {
+                List<android.media.session.MediaController> sessions =
+                        msm.getActiveSessions(null);
+                if (sessions != null) {
+                    for (android.media.session.MediaController mc : sessions) {
+                        if (mc != null && mc.getPackageName() != null) {
+                            keep.add(mc.getPackageName());
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) { }
+
+        // Keep-set nyata via shell (v4.19.4): media PLAYING dari
+        // `dumpsys media_session` + VPN aktif dari `dumpsys connectivity`
+        // saat fullControl. getActiveSessions(null) di atas biasanya
+        // ditolak tanpa akses notification listener, jadi shell inilah
+        // jalur nyatanya. Gagal deteksi = diam aman (set kosong).
+        keep.addAll(shellKeepPkgs(ctx));
+
         return keep;
+    }
+
+    /** VPN aktif via ConnectivityManager (TRANSPORT_VPN). Tanpa izin
+     *  ACCESS_NETWORK_STATE sebagian OEM melempar SecurityException:
+     *  ditangkap diam, jalur shell di shellKeepPkgs yang menutupinya. */
+    private static void addActiveVpnPkgs(Context ctx, Set<String> keep) {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager)
+                    ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            android.net.Network[] nets = cm.getAllNetworks();
+            if (nets == null) return;
+            for (android.net.Network n : nets) {
+                try {
+                    android.net.NetworkCapabilities caps =
+                            cm.getNetworkCapabilities(n);
+                    if (caps == null || !caps.hasTransport(
+                            android.net.NetworkCapabilities.TRANSPORT_VPN)) {
+                        continue;
+                    }
+                    if (Build.VERSION.SDK_INT >= 29) {
+                        int uid = caps.getOwnerUid();
+                        if (uid > 0) {
+                            String[] pkgs = ctx.getPackageManager()
+                                    .getPackagesForUid(uid);
+                            if (pkgs != null) {
+                                for (String p : pkgs) {
+                                    if (p != null) keep.add(p);
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+            }
+        } catch (Throwable ignored) { }
+    }
+
+    private static final Pattern MEDIA_PKG_LINE =
+            Pattern.compile("(?:^|\\s)package=([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)");
+    private static final Pattern MEDIA_SESSION_RECORD =
+            Pattern.compile("SessionRecord\\{[^}]*?\\s([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)/");
+    private static final Pattern VPN_OWNER_UID =
+            Pattern.compile("(?i)ownerUid[:=]\\s*(\\d+)");
+    private static final Pattern VPN_PKG_LINE =
+            Pattern.compile("(?i)(?:vpnPackage|package)=([a-zA-Z][a-zA-Z0-9_]*(?:\\.[a-zA-Z0-9_]+)+)");
+
+    /** Parse paket sesi media yang PLAYING (PlaybackState state=3)
+     *  dari output `dumpsys media_session` (sudah disaring grep). */
+    static Set<String> parsePlayingMediaPkgs(String dumpsys) {
+        Set<String> out = new HashSet<>();
+        if (dumpsys == null || dumpsys.isEmpty()) return out;
+        String current = null;
+        int pos = 0;
+        while (pos < dumpsys.length()) {
+            int nl = dumpsys.indexOf('\n', pos);
+            String line = nl < 0 ? dumpsys.substring(pos) : dumpsys.substring(pos, nl);
+            pos = nl < 0 ? dumpsys.length() : nl + 1;
+            Matcher rec = MEDIA_SESSION_RECORD.matcher(line);
+            if (rec.find()) current = rec.group(1);
+            Matcher pm = MEDIA_PKG_LINE.matcher(line);
+            if (pm.find()) current = pm.group(1);
+            if (current != null && line.contains("PlaybackState")
+                    && (line.contains("state=3,") || line.contains("state=3}")
+                            || line.contains("state=PLAYING"))) {
+                out.add(current);
+            }
+        }
+        return out;
+    }
+
+    /** Parse ownerUid/paket VPN aktif dari `dumpsys connectivity`
+     *  (baris VPN CONNECTED / Transports: VPN). Diam bila tak ketemu. */
+    static Set<String> parseVpnPkgs(Context ctx, String dumpsys) {
+        Set<String> out = new HashSet<>();
+        if (dumpsys == null || dumpsys.isEmpty()) return out;
+        int pos = 0;
+        while (pos < dumpsys.length()) {
+            int nl = dumpsys.indexOf('\n', pos);
+            String line = nl < 0 ? dumpsys.substring(pos) : dumpsys.substring(pos, nl);
+            pos = nl < 0 ? dumpsys.length() : nl + 1;
+            String low = line.toLowerCase(java.util.Locale.ROOT);
+            if (!low.contains("vpn")) continue;
+            if (!low.contains("connected") && !low.contains("transports: vpn")
+                    && !low.contains("type: vpn")) continue;
+            Matcher pm = VPN_PKG_LINE.matcher(line);
+            if (pm.find()) out.add(pm.group(1));
+            Matcher um = VPN_OWNER_UID.matcher(line);
+            if (um.find()) {
+                try {
+                    int uid = Integer.parseInt(um.group(1));
+                    if (uid > 0 && ctx != null) {
+                        String[] pkgs = ctx.getPackageManager()
+                                .getPackagesForUid(uid);
+                        if (pkgs != null) {
+                            for (String p : pkgs) if (p != null) out.add(p);
+                        }
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Keep-set shell: media playing + VPN aktif, SATU panggilan shell,
+     * cache 20 detik. Hanya saat fullControl dan TIDAK di main thread
+     * (protectedPkgs juga dipanggil UI untuk daftar; di UI dipakai cache
+     * terakhir saja — boost nyata selalu di thread latar dan me-refresh).
+     * Gagal apa pun = set kosong/diam, tidak pernah melempar.
+     */
+    private static Set<String> shellKeepPkgs(Context ctx) {
+        synchronized (CACHE_LOCK) {
+            if (shellKeepCache != null
+                    && System.currentTimeMillis() - shellKeepCacheAtMs < 20_000L) {
+                return new HashSet<>(shellKeepCache);
+            }
+        }
+        boolean mainThread = android.os.Looper.myLooper()
+                == android.os.Looper.getMainLooper();
+        if (mainThread || !Priv.fullControl(ctx)) {
+            synchronized (CACHE_LOCK) {
+                return shellKeepCache != null
+                        ? new HashSet<>(shellKeepCache) : new HashSet<>();
+            }
+        }
+        Set<String> found = new HashSet<>();
+        try {
+            String out = Priv.shell(ctx,
+                    "dumpsys media_session 2>/dev/null"
+                            + " | grep -E 'package=|PlaybackState|SessionRecord'"
+                            + " | head -n 160; echo RAMZY_MEDIA_END;"
+                            + " dumpsys connectivity 2>/dev/null"
+                            + " | grep -i vpn | head -n 80; echo RAMZY_VPN_END",
+                    8);
+            if (out != null && !out.isEmpty()) {
+                int split = out.indexOf("RAMZY_MEDIA_END");
+                String media = split >= 0 ? out.substring(0, split) : out;
+                String vpn = split >= 0 ? out.substring(split) : "";
+                found.addAll(parsePlayingMediaPkgs(media));
+                found.addAll(parseVpnPkgs(ctx, vpn));
+            }
+        } catch (Throwable ignored) { }
+        synchronized (CACHE_LOCK) {
+            shellKeepCache = new HashSet<>(found);
+            shellKeepCacheAtMs = System.currentTimeMillis();
+        }
+        return found;
+    }
+
+    /** Parse daftar komponen "pkg/cls:pkg2/cls2" dari Settings.Secure. */
+    private static void addComponentPkgs(Set<String> keep, String raw) {
+        try {
+            if (raw == null || raw.isEmpty()) return;
+            for (String part : raw.split(":")) {
+                String p = part.trim();
+                int slash = p.indexOf('/');
+                if (slash > 0) keep.add(p.substring(0, slash));
+                else if (p.contains(".")) keep.add(p);
+            }
+        } catch (Exception ignored) { }
     }
 
     public static String labelOf(Context ctx, String pkg) {
