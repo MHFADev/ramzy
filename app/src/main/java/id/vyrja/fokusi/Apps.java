@@ -607,13 +607,20 @@ public final class Apps {
                     long ts = e.getTimeStamp();
                     // ACTIVITY_RESUMED == MOVE_TO_FOREGROUND (1),
                     // ACTIVITY_PAUSED == MOVE_TO_BACKGROUND (2).
+                    // Per-CLASS (v4.19.5): splash pause -> main resume ->
+                    // splash stop tidak boleh membuang paket; yang pause
+                    // hanya activity itu, main tetap foreground.
+                    String cls = e.getClassName();
+                    String key = pkg + "/" + (cls == null ? "" : cls);
                     if (type == UsageEvents.Event.ACTIVITY_RESUMED) {
-                        Long prev = resumedAt.get(pkg);
-                        if (prev == null || ts > prev) resumedAt.put(pkg, ts);
+                        Long prev = resumedAt.get(key);
+                        if (prev == null || ts > prev) resumedAt.put(key, ts);
                     } else if (type == UsageEvents.Event.ACTIVITY_PAUSED
                             || type == UsageEvents.Event.ACTIVITY_STOPPED) {
-                        Long prev = pausedAt.get(pkg);
-                        if (prev == null || ts > prev) pausedAt.put(pkg, ts);
+                        Long prev = pausedAt.get(key);
+                        if (prev == null || ts > prev) pausedAt.put(key, ts);
+                        Long prevPkg = pausedAt.get(pkg);
+                        if (prevPkg == null || ts > prevPkg) pausedAt.put(pkg, ts);
                     }
                     // Type lain (7 USER_INTERACTION, 8 SHORTCUT_INVOCATION,
                     // dsb) sengaja diabaikan: bukan bukti fg/bg.
@@ -625,7 +632,9 @@ public final class Apps {
                     if (paused != null && paused >= en.getValue()) continue;
                     if (en.getValue() > bestTs) {
                         bestTs = en.getValue();
-                        best = en.getKey();
+                        String key = en.getKey();
+                        int slash = key.indexOf('/');
+                        best = slash > 0 ? key.substring(0, slash) : key;
                     }
                 }
                 if (best != null) return best;

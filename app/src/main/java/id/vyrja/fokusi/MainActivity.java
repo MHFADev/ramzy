@@ -2731,7 +2731,7 @@ public class MainActivity extends Activity {
 
     private String displayVersion() {
         String v = myVersionName();
-        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.19.4" : v;
+        return (v == null || v.isEmpty() || "?".equals(v) || "1.0.0".equals(v)) ? "4.19.5" : v;
     }
 
     private void showSplashAndOnboarding(boolean forceOnboarding) {
@@ -3172,15 +3172,15 @@ public class MainActivity extends Activity {
     private static final String UPDATE_JSON_URL =
             "https://raw.githubusercontent.com/MHFADev/ramzy/main/update.json";
     private String changelogNow() {
-        return tr3("- Boost otomatis fail-closed sungguhan: foreground tak diketahui = dilewati, tanpa fallback basi\n"
-                + "- Semua boost otomatis melindungi aplikasi fokus, media yang sedang diputar, dan VPN aktif\n"
-                + "- Non-Root jujur 0 target bila RAM per-app tak terlihat; label shell gagal tampil apa adanya. Data dan whitelist utuh",
-                "- Auto boost is truly fail-closed: unknown foreground = skipped, no stale fallback\n"
-                + "- All auto boosts protect focus apps, playing media, and the active VPN\n"
-                + "- Non-Root honestly reports 0 targets when per-app RAM is invisible; shell-failed labels show as-is. Data preserved",
-                "- Boost automatico fail-closed real: primer plano desconocido = omitido, sin respaldo obsoleto\n"
-                + "- Todo boost automatico protege apps de enfoque, media en reproduccion y VPN activa\n"
-                + "- Sin root informa 0 objetivos si la RAM por app no es visible; etiqueta de shell fallido visible. Datos intactos");
+        return tr3("- Fix Mode Fokus: masuk aplikasi fokus sekarang langsung terdeteksi (siaga 1,5 detik) dan notifikasi langsung berubah menyebut nama aplikasi + hasil optimasi\n"
+                + "- Cooldown boost masuk ulang 12 menit yang memblokir optimasi tanpa penjelasan dipangkas jadi 90 detik anti alt-tab, dan bila boost ditahan alasannya tampil di notifikasi\n"
+                + "- Notifikasi siaga menyebut aplikasi fokus yang ditunggu; hasil 0 target/Shizuku mati dilaporkan jujur. Data dan whitelist utuh",
+                "- Focus Mode fix: entering a focus app is now detected right away (1.5s standby) and the notification immediately shows the app name + optimization result\n"
+                + "- The 12-minute re-entry boost cooldown that silently blocked optimization is cut to 90s anti alt-tab, and held boosts now state the reason in the notification\n"
+                + "- Standby notification names the awaited focus app; 0-target/Shizuku-off results are reported honestly. Data preserved",
+                "- Correccion Modo enfoque: entrar a la app de enfoque se detecta al instante (espera 1,5s) y la notificacion muestra el nombre + resultado\n"
+                + "- La pausa de 12 minutos que bloqueaba la optimizacion sin aviso baja a 90s anti alt-tab, y si el boost se pausa el motivo se muestra\n"
+                + "- La notificacion en espera nombra la app; 0 objetivos/sin Shizuku se informa con honestidad. Datos intactos");
     }
 
     private volatile boolean updateDownloading = false;

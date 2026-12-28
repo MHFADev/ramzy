@@ -1,8 +1,8 @@
 # Ramzy — RAM Manager & Focus Mode
 
-Versi: **v4.19.4 (versionCode 64)**
+Versi basis: **v4.19.5 (versionCode 65)** — belum publish, menunggu audit independen.
 
-Aplikasi Android ultra-ringan (APK di bawah 1 MB, UI vektor murni tanpa WebView/Compose)
+Aplikasi Android ultra-ringan (APK ±70 KB, UI vektor murni tanpa WebView/Compose)
 untuk monitor RAM real-time, task manager ala Windows, detektor proses
 mencurigakan, dan Focus Mode game booster.
 
@@ -54,7 +54,7 @@ Keystore rilis TIDAK ikut di zip ini dan password-nya tidak ditulis di repo.
 Build resmi bertanda tangan hanya oleh vyrja cats (signing sama, install timpa).
 
 ```bash
-KEYSTORE_PASS=... ./build.sh   # hasil: dist/Ramzy-v4.19.4.apk (build.sh sanitasi env)
+KEYSTORE_PASS=... ./build.sh   # hasil: dist/Ramzy-v4.19.5.apk (build.sh sanitasi env)
 ```
 
 Tes parser: `tests/TestParser.java` (7 tes, lulus).

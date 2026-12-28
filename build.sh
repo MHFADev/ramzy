@@ -13,8 +13,8 @@ ANDROID_JAR="$SDK/platforms/android-35/android.jar"
 SHIZUKU="$TOOLS/shizuku"
 OUT="build"
 APP_ID="id.vyrja.fokusi"
-VERSION_CODE="${VERSION_CODE:-64}"
-VERSION_NAME="${VERSION_NAME:-4.19.4}"
+VERSION_CODE="${VERSION_CODE:-65}"
+VERSION_NAME="${VERSION_NAME:-4.19.5}"
 
 rm -rf "$OUT"
 mkdir -p "$OUT/gen" "$OUT/classes" "$OUT/dex"
@@ -72,17 +72,15 @@ with zipfile.ZipFile('../fokusi-packed.apk', 'a', zipfile.ZIP_DEFLATED) as z:
 
 # Password signing HANYA dari env, tidak pernah ditulis di repo/zip.
 KEYSTORE_PASS="${KEYSTORE_PASS:?Set KEYSTORE_PASS env untuk signing}"
-KEYSTORE="$HOME/workspace/tools/android/fokusi-release.keystore"
+KEYSTORE="${KEYSTORE:-$HOME/workspace/fokusi-signing/ramzy-release.keystore}"
+KEY_ALIAS="${KEY_ALIAS:-ramzy}"
 if [ ! -f "$KEYSTORE" ]; then
-  keytool -genkeypair -keystore "$KEYSTORE" -alias fokusi \
-    -keyalg RSA -keysize 2048 -validity 10000 \
-    -storepass "$KEYSTORE_PASS" -keypass "$KEYSTORE_PASS" \
-    -dname "CN=Fokusi, O=Vyrja, C=ID" >/dev/null 2>&1
-  echo "  keystore rilis dibuat: $KEYSTORE"
+  echo "Keystore tidak ditemukan: $KEYSTORE (signing Ramzy di ~/workspace/fokusi-signing/, password di signing.properties)" >&2
+  exit 1
 fi
 mkdir -p dist
 APK="dist/Ramzy-v$VERSION_NAME.apk"
-"$BT/apksigner" sign --ks "$KEYSTORE" --ks-pass "pass:$KEYSTORE_PASS" \
+"$BT/apksigner" sign --ks "$KEYSTORE" --ks-key-alias "$KEY_ALIAS" --ks-pass "pass:$KEYSTORE_PASS" \
   --key-pass "pass:$KEYSTORE_PASS" --out "$APK" "$OUT/fokusi-aligned.apk"
 
 echo "== verifikasi =="
